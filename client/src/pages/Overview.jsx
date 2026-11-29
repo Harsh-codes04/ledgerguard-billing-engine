@@ -1,26 +1,88 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Boxes, Plus, ReceiptText, RefreshCw, UsersRound } from "lucide-react";
+import {
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Boxes,
+  Check,
+  CheckCircle2,
+  Clock,
+  Coins,
+  FileText,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  Shield,
+  TrendingUp,
+  UsersRound,
+} from "lucide-react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { formatMoney } from "../format.js";
 
-function MetricCard({ label, value, note, icon: Icon, tint }) {
+function MetricCard({ label, value, subtext, icon: Icon, badge, tint = "jade" }) {
+  const tintStyles = {
+    jade: "bg-jade-50 text-jade-700 border-jade-200",
+    champagne: "bg-champagne-50 text-champagne-700 border-champagne-200",
+    forest: "bg-forest-800 text-ivory-100 border-forest-700",
+    ivory: "bg-ivory-200 text-ink-700 border-ivory-300",
+  };
+
   return (
-    <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_8px_26px_rgba(15,23,42,0.035)] sm:p-6">
+    <article className="relative overflow-hidden rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card hover:shadow-elevated transition duration-200">
       <div className="flex items-start justify-between gap-3">
-        <div><p className="text-sm font-medium text-slate-500">{label}</p><p className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900">{value}</p></div>
-        <span className={`grid h-11 w-11 place-items-center rounded-2xl ${tint}`}><Icon size={20} /></span>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-ink-500 font-display">
+            {label}
+          </p>
+          <p className="mt-2 text-2xl sm:text-3xl font-display font-extrabold tracking-tight text-ink-950">
+            {value}
+          </p>
+        </div>
+        <span
+          className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl border ${
+            tintStyles[tint] || tintStyles.jade
+          }`}
+        >
+          <Icon size={20} strokeWidth={2} />
+        </span>
       </div>
-      <p className="mt-4 text-xs text-slate-400">{note}</p>
+      <div className="mt-4 flex items-center justify-between border-t border-ivory-200 pt-3 text-xs text-ink-500">
+        <span className="truncate">{subtext}</span>
+        {badge && (
+          <span className="rounded-full bg-ivory-200 px-2 py-0.5 text-[10px] font-bold text-ink-600 shrink-0">
+            {badge}
+          </span>
+        )}
+      </div>
     </article>
   );
 }
 
-function statusClass(status) {
-  if (status === "paid") return "bg-emerald-50 text-emerald-700";
-  if (status === "sent") return "bg-amber-50 text-amber-700";
-  return "bg-slate-100 text-slate-600";
+function StatusBadge({ status }) {
+  if (status === "paid") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-jade-300 bg-jade-50 px-2.5 py-0.5 text-xs font-semibold text-jade-800">
+        <span className="h-1.5 w-1.5 rounded-full bg-jade-600" />
+        Paid
+      </span>
+    );
+  }
+  if (status === "sent") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-champagne-300 bg-champagne-50 px-2.5 py-0.5 text-xs font-semibold text-champagne-800">
+        <span className="h-1.5 w-1.5 rounded-full bg-champagne-600" />
+        Sent
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-ivory-400 bg-ivory-200 px-2.5 py-0.5 text-xs font-semibold text-ink-700">
+      <span className="h-1.5 w-1.5 rounded-full bg-ink-400" />
+      Draft
+    </span>
+  );
 }
 
 export default function Overview() {
@@ -39,7 +101,11 @@ export default function Overview() {
       apiRequest("/api/invoices", { signal: controller.signal }),
     ])
       .then(([customers, plans, invoices]) => {
-        setSummary({ customers: customers.customers, plans: plans.plans, invoices: invoices.invoices });
+        setSummary({
+          customers: customers.customers || [],
+          plans: plans.plans || [],
+          invoices: invoices.invoices || [],
+        });
         setError("");
       })
       .catch((requestError) => {
@@ -52,79 +118,291 @@ export default function Overview() {
   const totals = useMemo(() => {
     const paid = summary.invoices.filter((invoice) => invoice.status === "paid");
     const open = summary.invoices.filter((invoice) => invoice.status !== "paid");
+    const paidAmount = paid.reduce((sum, invoice) => sum + (invoice.totalPaise || 0), 0);
+    const openAmount = open.reduce((sum, invoice) => sum + (invoice.totalPaise || 0), 0);
+    const totalVolume = paidAmount + openAmount;
+    const collectionRate = totalVolume > 0 ? Math.round((paidAmount / totalVolume) * 100) : 0;
+
     return {
-      paidAmount: paid.reduce((sum, invoice) => sum + invoice.totalPaise, 0),
-      openAmount: open.reduce((sum, invoice) => sum + invoice.totalPaise, 0),
+      paidCount: paid.length,
+      paidAmount,
       openCount: open.length,
+      openAmount,
+      totalVolume,
+      collectionRate,
     };
   }, [summary.invoices]);
 
   const checklist = [
-    { done: summary.customers.length > 0, label: "Add your first customer", to: "/customers" },
-    { done: summary.plans.length > 0, label: "Set up a billing plan", to: "/plans" },
-    { done: summary.invoices.length > 0, label: "Create your first invoice", to: "/invoices" },
+    {
+      done: summary.customers.length > 0,
+      label: "Add your first workspace customer",
+      hint: "Manage organization contacts",
+      to: "/customers",
+    },
+    {
+      done: summary.plans.length > 0,
+      label: "Configure rate plan & unit metering",
+      hint: "Define price per unit/request",
+      to: "/plans",
+    },
+    {
+      done: summary.invoices.length > 0,
+      label: "Log usage & generate a billing invoice",
+      hint: "Compile usage records to draft invoice",
+      to: "/invoices",
+    },
   ];
   const completedCount = checklist.filter((item) => item.done).length;
-  const recentInvoices = [...summary.invoices].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 5);
+
+  const recentInvoices = useMemo(() => {
+    return [...summary.invoices]
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, 5);
+  }, [summary.invoices]);
 
   return (
     <div className="space-y-7 sm:space-y-8">
-      <section className="relative overflow-hidden rounded-[26px] bg-[#14263b] px-6 py-7 text-white shadow-[0_18px_45px_rgba(15,37,61,0.13)] sm:px-8 sm:py-8">
-        <div className="pointer-events-none absolute -right-10 -top-24 h-72 w-72 rounded-full bg-teal-300/10 blur-3xl" />
-        <div className="relative flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] px-3 py-1.5 text-[11px] font-bold text-teal-100">
-              {tenant?.planTier || "STARTER"} workspace <span className="h-1 w-1 rounded-full bg-teal-300" /> {tenant?.name || "LedgerGuard"}
+      {/* Executive Hero Banner */}
+      <section className="relative overflow-hidden rounded-3xl bg-forest-900 border border-forest-800 p-6 sm:p-8 text-ivory-50 shadow-elevated">
+        <div className="pointer-events-none absolute -right-16 -top-20 h-72 w-72 rounded-full bg-jade-600/10 blur-3xl" />
+        <div className="pointer-events-none absolute left-1/3 -bottom-24 h-64 w-64 rounded-full bg-champagne-500/10 blur-3xl" />
+
+        <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-end">
+          <div className="max-w-2xl">
+            <div className="inline-flex items-center gap-2 rounded-full border border-forest-750 bg-forest-850 px-3 py-1 text-xs font-semibold text-champagne-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-jade-400" />
+              <span>{tenant?.name || "Active Workspace"}</span>
+              <span className="text-forest-600">·</span>
+              <span className="uppercase text-[10px] tracking-wider font-bold">
+                {tenant?.planTier || "STARTER"} TIER
+              </span>
             </div>
-            <h1 className="mt-5 text-3xl font-extrabold tracking-tight text-white sm:text-[2.15rem]">Welcome back, {user?.fullName?.split(" ")[0] || "there"}</h1>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-slate-300">Here’s a clear view of your customers, plans, and invoices.</p>
+            <h1 className="mt-4 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              Billing Ledger Overview
+            </h1>
+            <p className="mt-2 text-sm leading-relaxed text-ink-300">
+              Real-time scoped metrics for customer contracts, unit rates, metered usage, and invoice reconciliations.
+            </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Link to="/customers" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-300 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-teal-200"><Plus size={16} /> Add customer</Link>
-            <button type="button" onClick={() => setRefreshKey((key) => key + 1)} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/[0.12]" aria-label="Refresh workspace summary"><RefreshCw size={15} /> Refresh</button>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              to="/customers"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-jade-600 hover:bg-jade-500 px-4 py-2 text-xs font-bold text-white transition shadow-sm"
+            >
+              <Plus size={15} /> Add customer
+            </Link>
+            <Link
+              to="/invoices"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-forest-700 bg-forest-800 hover:bg-forest-750 px-4 py-2 text-xs font-bold text-ivory-100 transition shadow-sm"
+            >
+              <ReceiptText size={15} /> New invoice
+            </Link>
+            <button
+              type="button"
+              onClick={() => setRefreshKey((key) => key + 1)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-forest-750 bg-forest-850 hover:bg-forest-800 px-3.5 py-2 text-xs font-semibold text-ink-300 hover:text-ivory-100 transition"
+              aria-label="Refresh workspace metrics"
+              title="Refresh ledger metrics"
+            >
+              <RefreshCw size={14} className={loading ? "animate-spin text-jade-400" : ""} />
+            </button>
           </div>
         </div>
       </section>
 
-      {error && <div className="flex flex-col justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 sm:flex-row sm:items-center"><span>{error}</span><button className="font-bold underline underline-offset-2" type="button" onClick={() => setRefreshKey((key) => key + 1)}>Try again</button></div>}
+      {/* Error alert if any API call fails */}
+      {error && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          <p>{error}</p>
+          <button
+            className="text-xs font-bold underline underline-offset-2 hover:text-rose-950"
+            type="button"
+            onClick={() => setRefreshKey((key) => key + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Workspace summary">
-        <MetricCard label="Customers" value={loading ? "—" : summary.customers.length} note="People and teams in this workspace" icon={UsersRound} tint="bg-teal-50 text-teal-700" />
-        <MetricCard label="Billing plans" value={loading ? "—" : summary.plans.length} note="Rates ready for usage tracking" icon={Boxes} tint="bg-indigo-50 text-indigo-700" />
-        <MetricCard label="Open invoices" value={loading ? "—" : totals.openCount} note={loading ? "Loading totals" : `${formatMoney(totals.openAmount)} still outstanding`} icon={ArrowUpRight} tint="bg-amber-50 text-amber-700" />
-        <MetricCard label="Collected" value={loading ? "—" : formatMoney(totals.paidAmount)} note="Invoices marked paid" icon={ArrowDownRight} tint="bg-emerald-50 text-emerald-700" />
+      {/* Primary KPI Grid — Strictly real values */}
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Real-time workspace statistics">
+        <MetricCard
+          label="Customers"
+          value={loading ? "…" : summary.customers.length}
+          subtext="Scoped to this workspace"
+          icon={UsersRound}
+          tint="ivory"
+          badge={`${summary.customers.length} active`}
+        />
+        <MetricCard
+          label="Billing Plans"
+          value={loading ? "…" : summary.plans.length}
+          subtext="Active metering rate tiers"
+          icon={Boxes}
+          tint="jade"
+          badge={`${summary.plans.length} rates`}
+        />
+        <MetricCard
+          label="Outstanding Balance"
+          value={loading ? "…" : formatMoney(totals.openAmount)}
+          subtext={loading ? "Computing…" : `${totals.openCount} unpaid invoice${totals.openCount === 1 ? "" : "s"}`}
+          icon={ArrowUpRight}
+          tint="champagne"
+          badge={totals.openCount > 0 ? "Pending" : "All cleared"}
+        />
+        <MetricCard
+          label="Collected Total"
+          value={loading ? "…" : formatMoney(totals.paidAmount)}
+          subtext={loading ? "Computing…" : `${totals.paidCount} settled invoice${totals.paidCount === 1 ? "" : "s"}`}
+          icon={ArrowDownRight}
+          tint="forest"
+          badge={`${totals.collectionRate}% collected`}
+        />
       </section>
 
-      <section className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.8fr)]">
-        <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex items-center justify-between gap-3">
-            <div><p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-400">Latest activity</p><h2 className="mt-1.5 text-lg font-bold text-slate-900">Recent invoices</h2></div>
-            <Link to="/invoices" className="inline-flex items-center gap-1 text-sm font-bold text-teal-700 hover:text-teal-800">View all <ArrowRight size={15} /></Link>
+      {/* Operational Deck: Recent Invoices + Getting Started Checklist */}
+      <section className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.85fr)]">
+        {/* Recent Invoices Card */}
+        <article className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card">
+          <div className="flex items-center justify-between gap-3 border-b border-ivory-200 pb-4">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+                Billing Activity
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold text-ink-950">
+                Recent Invoices
+              </h2>
+            </div>
+            <Link
+              to="/invoices"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-jade-700 hover:text-jade-900 transition"
+            >
+              All invoices <ArrowRight size={14} />
+            </Link>
           </div>
-          {loading ? <p className="py-12 text-center text-sm text-slate-500">Loading invoices…</p> : recentInvoices.length ? (
-            <div className="mt-5 divide-y divide-slate-100">
+
+          {loading ? (
+            <div className="py-14 text-center">
+              <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-ivory-400 border-t-jade-600" />
+              <p className="mt-3 text-xs text-ink-500">Loading ledger records…</p>
+            </div>
+          ) : recentInvoices.length > 0 ? (
+            <div className="divide-y divide-ivory-200">
               {recentInvoices.map((invoice) => (
-                <div key={invoice._id} className="flex flex-wrap items-center gap-3 py-4 first:pt-1 last:pb-1">
-                  <span className="grid h-10 w-10 place-items-center rounded-xl bg-slate-50 text-slate-500"><ReceiptText size={18} /></span>
-                  <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold text-slate-800">{invoice.customerNameSnapshot}</p><p className="mt-1 text-xs text-slate-500">{invoice.period} · {invoice.lineItems?.length || 0} line items</p></div>
-                  <div className="ml-auto flex items-center gap-3"><strong className="text-sm text-slate-800">{formatMoney(invoice.totalPaise)}</strong><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold capitalize ${statusClass(invoice.status)}`}>{invoice.status}</span></div>
+                <div
+                  key={invoice._id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-3 last:pb-1"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-ivory-200 border border-ivory-300 text-ink-600">
+                      <ReceiptText size={16} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-sm text-ink-900">
+                        {invoice.customerNameSnapshot}
+                      </p>
+                      <p className="text-xs text-ink-500">
+                        Period: <span className="font-mono text-ink-700">{invoice.period}</span> · {invoice.lineItems?.length || 0} line item{invoice.lineItems?.length === 1 ? "" : "s"}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono font-bold text-sm text-ink-900">
+                      {formatMoney(invoice.totalPaise)}
+                    </span>
+                    <StatusBadge status={invoice.status} />
+                  </div>
                 </div>
               ))}
             </div>
-          ) : <div className="py-12 text-center"><span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-slate-50 text-slate-400"><ReceiptText size={21} /></span><p className="mt-4 text-sm font-semibold text-slate-700">No invoices yet</p><p className="mt-1 text-sm text-slate-500">Once you record usage, your invoices will show here.</p><Link to="/invoices" className="mt-4 inline-flex items-center gap-1 text-sm font-bold text-teal-700">Go to billing <ArrowRight size={15} /></Link></div>}
+          ) : (
+            <div className="py-14 text-center">
+              <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-ivory-200 text-ink-400">
+                <ReceiptText size={22} />
+              </div>
+              <p className="mt-3 text-sm font-semibold text-ink-800">
+                No invoices recorded yet
+              </p>
+              <p className="mt-1 text-xs text-ink-500 max-w-sm mx-auto">
+                Once customers have metered usage logged, you can generate draft invoices and advance them through settlement.
+              </p>
+              <Link
+                to="/invoices"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-ivory-300 bg-ivory-100 px-3.5 py-2 text-xs font-bold text-jade-700 hover:bg-ivory-200 transition"
+              >
+                Go to Invoices console <ArrowRight size={13} />
+              </Link>
+            </div>
+          )}
         </article>
 
-        <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-400">Getting started</p><h2 className="mt-1.5 text-lg font-bold text-slate-900">Your first billing cycle</h2></div><span className="rounded-full bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-800">{completedCount}/3</span></div>
-          <div className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-500 transition-all" style={{ width: `${(completedCount / checklist.length) * 100}%` }} /></div>
-          <div className="mt-4 space-y-1">
+        {/* Getting Started & Workspace Health */}
+        <article className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card space-y-5">
+          <div className="flex items-center justify-between gap-3 border-b border-ivory-200 pb-4">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+                Cycle Preparation
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold text-ink-950">
+                Billing Readiness
+              </h2>
+            </div>
+            <span className="rounded-full bg-jade-50 border border-jade-200 px-2.5 py-0.5 text-xs font-bold text-jade-800">
+              {completedCount} of 3 ready
+            </span>
+          </div>
+
+          {/* Progress bar with jade and champagne finish */}
+          <div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-ivory-200">
+              <div
+                className="h-full rounded-full bg-jade-600 transition-all duration-300"
+                style={{ width: `${(completedCount / checklist.length) * 100}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
             {checklist.map((item, index) => (
-              <Link key={item.label} to={item.to} className="group flex items-center gap-3 rounded-xl px-2 py-3 transition hover:bg-slate-50">
-                <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-bold ${item.done ? "bg-teal-600 text-white" : "bg-slate-100 text-slate-500"}`}>{item.done ? "✓" : index + 1}</span>
-                <span className={`flex-1 text-sm font-semibold ${item.done ? "text-slate-400 line-through" : "text-slate-700"}`}>{item.label}</span>
-                {!item.done && <ArrowRight size={15} className="text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-teal-700" />}
+              <Link
+                key={item.label}
+                to={item.to}
+                className="group flex items-center gap-3 rounded-xl border border-ivory-200 p-3 transition hover:border-jade-300 hover:bg-jade-50/30"
+              >
+                <span
+                  className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg text-xs font-bold transition ${
+                    item.done
+                      ? "bg-jade-600 text-white"
+                      : "bg-ivory-200 text-ink-500 group-hover:bg-ivory-300"
+                  }`}
+                >
+                  {item.done ? <Check size={14} strokeWidth={2.5} /> : index + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p
+                    className={`text-xs font-bold transition ${
+                      item.done ? "text-ink-500 line-through" : "text-ink-900 group-hover:text-jade-900"
+                    }`}
+                  >
+                    {item.label}
+                  </p>
+                  <p className="text-[11px] text-ink-500 truncate">{item.hint}</p>
+                </div>
+                {!item.done && (
+                  <ArrowRight
+                    size={14}
+                    className="text-ink-400 group-hover:translate-x-0.5 group-hover:text-jade-700 transition"
+                  />
+                )}
               </Link>
             ))}
+          </div>
+
+          <div className="rounded-xl border border-ivory-300 bg-ivory-100 p-3.5 text-xs text-ink-600 leading-relaxed">
+            <span className="font-bold text-ink-900">Workspace scope notice:</span> All customer records, unit rates, and invoice line items are isolated to this tenant.
           </div>
         </article>
       </section>

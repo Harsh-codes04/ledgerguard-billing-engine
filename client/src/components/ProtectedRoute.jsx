@@ -3,10 +3,14 @@ import { useAuth } from "../context/AuthContext.jsx";
 
 function SessionLoading() {
   return (
-    <main className="grid min-h-screen place-items-center bg-slate-950 px-5 text-slate-200">
+    <main className="grid min-h-screen place-items-center bg-forest-900 px-5 text-ivory-100">
       <div className="text-center">
-        <div className="mx-auto h-9 w-9 animate-spin rounded-full border-2 border-slate-700 border-t-emerald-400" />
-        <p className="mt-4 text-sm font-semibold">Checking your workspace session…</p>
+        <div className="relative mx-auto h-10 w-10">
+          <div className="absolute inset-0 rounded-full border-2 border-forest-750" />
+          <div className="absolute inset-0 animate-spin rounded-full border-2 border-transparent border-t-jade-400 border-r-champagne-400" />
+        </div>
+        <p className="mt-4 text-sm font-semibold tracking-wide text-ivory-200 font-display">Verifying workspace session…</p>
+        <p className="mt-1 text-xs text-ink-400">Scoped to your active organization</p>
       </div>
     </main>
   );

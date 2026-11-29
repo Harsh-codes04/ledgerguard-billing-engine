@@ -1,4 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Download,
+  FileCheck2,
+  Lock,
+  Plus,
+  Receipt,
+  ReceiptText,
+  Search,
+  Send,
+  Trash2,
+  X,
+} from "lucide-react";
 import { apiRequest } from "../api.js";
 import { formatMoney } from "../format.js";
 
@@ -7,10 +27,54 @@ function currentPeriod() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 }
 
+function adjustPeriod(periodStr, deltaMonths) {
+  const [yearStr, monthStr] = periodStr.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr) - 1; // 0-indexed
+  const date = new Date(year, month + deltaMonths, 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function formatPeriodLabel(periodStr) {
+  if (!periodStr) return "";
+  const [yearStr, monthStr] = periodStr.split("-");
+  const monthNames = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  const monthIndex = Number(monthStr) - 1;
+  return `${monthNames[monthIndex] || monthStr} ${yearStr}`;
+}
+
 function csvCell(value) {
   const text = String(value ?? "");
   const safeText = /^[\s]*[=+@\-]/.test(text) ? `'${text}` : text;
   return `"${safeText.replaceAll('"', '""')}"`;
+}
+
+function InvoiceStatusPill({ status }) {
+  if (status === "paid") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-jade-300 bg-jade-50 px-2.5 py-0.5 text-xs font-semibold text-jade-800">
+        <span className="h-1.5 w-1.5 rounded-full bg-jade-600" />
+        Paid
+      </span>
+    );
+  }
+  if (status === "sent") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-champagne-300 bg-champagne-50 px-2.5 py-0.5 text-xs font-semibold text-champagne-800">
+        <span className="h-1.5 w-1.5 rounded-full bg-champagne-600" />
+        Sent
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-ivory-400 bg-ivory-200 px-2.5 py-0.5 text-xs font-semibold text-ink-700">
+      <span className="h-1.5 w-1.5 rounded-full bg-ink-400" />
+      Draft
+    </span>
+  );
 }
 
 export default function BillingPanel({ customers, plans, invoices, onInvoicesChanged }) {
@@ -43,25 +107,66 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
     let active = true;
     setLoading(true);
     apiRequest(`/api/usage?period=${encodeURIComponent(period)}`)
-      .then((data) => { if (active) setUsageRecords(data.usageRecords); })
-      .catch((requestError) => { if (active) setError(requestError.message); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+      .then((data) => {
+        if (active) setUsageRecords(data.usageRecords || []);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [period]);
 
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c._id === customerId),
+    [customers, customerId]
+  );
+
+  const selectedPlan = useMemo(
+    () => plans.find((p) => p._id === planId),
+    [plans, planId]
+  );
+
   const selectedInvoice = useMemo(
-    () => invoices.find((invoice) => invoice.customerId === customerId && invoice.period === period),
+    () => invoices.find((inv) => inv.customerId === customerId && inv.period === period),
     [invoices, customerId, period]
   );
 
   const filteredInvoices = useMemo(() => {
     const query = invoiceSearch.trim().toLowerCase();
     return invoices.filter((invoice) => {
-      const matchesSearch = !query || `${invoice.customerNameSnapshot} ${invoice.period}`.toLowerCase().includes(query);
-      const matchesStatus = invoiceStatus === "all" || invoice.status === invoiceStatus;
+      const matchesSearch =
+        !query ||
+        `${invoice.customerNameSnapshot} ${invoice.period} ${invoice._id}`
+          .toLowerCase()
+          .includes(query);
+      const matchesStatus =
+        invoiceStatus === "all" || invoice.status === invoiceStatus;
       return matchesSearch && matchesStatus;
     });
   }, [invoices, invoiceSearch, invoiceStatus]);
+
+  const monthTotalPaise = useMemo(() => {
+    return usageRecords.reduce(
+      (total, record) => total + record.quantity * record.unitPricePaiseSnapshot,
+      0
+    );
+  }, [usageRecords]);
+
+  const selectedCustomerUninvoicedRecords = useMemo(() => {
+    return usageRecords.filter((r) => r.customerId === customerId);
+  }, [usageRecords, customerId]);
+
+  const selectedCustomerUninvoicedTotal = useMemo(() => {
+    return selectedCustomerUninvoicedRecords.reduce(
+      (total, record) => total + record.quantity * record.unitPricePaiseSnapshot,
+      0
+    );
+  }, [selectedCustomerUninvoicedRecords]);
 
   async function addUsage(event) {
     event.preventDefault();
@@ -74,7 +179,7 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
         body: { customerId, planId, period, quantity: Number(quantity) },
       });
       setUsageRecords((current) => [data.usageRecord, ...current]);
-      setSuccess("Usage added. The invoice total will use this plan’s saved unit price.");
+      setSuccess(`Usage logged for ${data.usageRecord.customerNameSnapshot} (${data.usageRecord.quantity} ${data.usageRecord.unitLabelSnapshot}).`);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -88,7 +193,7 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
     try {
       await apiRequest(`/api/usage/${record._id}`, { method: "DELETE" });
       setUsageRecords((current) => current.filter((item) => item._id !== record._id));
-      setSuccess("Usage record removed.");
+      setSuccess("Metered usage record removed.");
     } catch (requestError) {
       setError(requestError.message);
     }
@@ -104,7 +209,8 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
         body: { customerId, period },
       });
       onInvoicesChanged([data.invoice, ...invoices]);
-      setSuccess(`Draft invoice generated for ${period}.`);
+      setSuccess(`Draft invoice generated for ${data.invoice.customerNameSnapshot} (${period}) totaling ${formatMoney(data.invoice.totalPaise)}.`);
+      setExpandedInvoiceId(data.invoice._id);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -122,8 +228,10 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
         method: "PATCH",
         body: { status: nextStatus },
       });
-      onInvoicesChanged(invoices.map((item) => item._id === invoice._id ? data.invoice : item));
-      setSuccess(`Invoice marked ${nextStatus}.`);
+      onInvoicesChanged(
+        invoices.map((item) => (item._id === invoice._id ? data.invoice : item))
+      );
+      setSuccess(`Invoice for ${invoice.customerNameSnapshot} marked as ${nextStatus}.`);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -139,121 +247,589 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
       invoice.period,
       invoice.status,
       (invoice.totalPaise / 100).toFixed(2),
-      (invoice.lineItems || []).map((line) => `${line.description}: ${line.quantity} ${line.unitLabel}`).join("; "),
+      (invoice.lineItems || [])
+        .map((line) => `${line.description}: ${line.quantity} ${line.unitLabel}`)
+        .join("; "),
     ]);
     const csv = [headings, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
     const file = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" });
     const downloadUrl = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = downloadUrl;
-    link.download = `ledgerguard-invoices-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `ledgerguard-invoices-${period}-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.append(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
   }
 
-  const monthTotalPaise = usageRecords.reduce(
-    (total, record) => total + record.quantity * record.unitPricePaiseSnapshot,
-    0
-  );
-
   return (
-    <section className="billing-stack">
-      <div className="billing-toolbar surface">
-        <div><div className="eyebrow">Billing period</div><strong>Usage and invoices</strong></div>
-        <input aria-label="Billing month" type="month" value={period} onChange={(event) => setPeriod(event.target.value)} required />
+    <section className="space-y-7">
+      {/* Period Selector Executive Toolbar */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 rounded-2xl border border-ivory-300 bg-white p-4 sm:px-6 shadow-card">
+        <div className="flex items-center gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-forest-900 text-ivory-50">
+            <Calendar size={18} />
+          </span>
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+              Active Billing Cycle
+            </p>
+            <p className="font-display font-extrabold text-base text-ink-950">
+              {formatPeriodLabel(period)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Quick previous/next month buttons */}
+          <div className="flex items-center rounded-xl border border-ivory-300 bg-ivory-50 p-1">
+            <button
+              type="button"
+              onClick={() => setPeriod(adjustPeriod(period, -1))}
+              className="rounded-lg p-1.5 text-ink-600 hover:bg-white hover:text-ink-950 transition"
+              title="Previous Month"
+              aria-label="Previous Month"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <input
+              type="month"
+              aria-label="Select billing cycle month"
+              value={period}
+              onChange={(event) => setPeriod(event.target.value)}
+              className="border-0 bg-transparent px-2.5 py-1 text-xs font-semibold text-ink-900 outline-none cursor-pointer"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setPeriod(adjustPeriod(period, 1))}
+              className="rounded-lg p-1.5 text-ink-600 hover:bg-white hover:text-ink-950 transition"
+              title="Next Month"
+              aria-label="Next Month"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPeriod(currentPeriod())}
+            className="rounded-xl border border-ivory-300 bg-white px-3 py-1.5 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition shadow-sm"
+          >
+            Current Month
+          </button>
+        </div>
       </div>
 
-      {(error || success) && <div className={`alert ${error ? "error-alert" : "success-alert"}`} role="status">{error || success}</div>}
-
-      <div className="billing-grid">
-        <form className="surface form-card" onSubmit={addUsage}>
-          <div className="section-icon">↗</div>
-          <h2>Record billable usage</h2>
-          <p>Add one usage row per customer, plan, and month. A plan’s price is saved with the row.</p>
-          <label htmlFor="usageCustomer">Customer</label>
-          <select id="usageCustomer" value={customerId} onChange={(event) => setCustomerId(event.target.value)} required disabled={!customers.length}>
-            {!customers.length && <option value="">Add a customer first</option>}
-            {customers.map((customer) => <option key={customer._id} value={customer._id}>{customer.name}</option>)}
-          </select>
-          <label htmlFor="usagePlan">Billing plan</label>
-          <select id="usagePlan" value={planId} onChange={(event) => setPlanId(event.target.value)} required disabled={!plans.length}>
-            {!plans.length && <option value="">Add a plan first</option>}
-            {plans.map((plan) => <option key={plan._id} value={plan._id}>{plan.name} · {formatMoney(plan.unitPricePaise)} / {plan.unitLabel}</option>)}
-          </select>
-          <label htmlFor="usageQuantity">Quantity</label>
-          <input id="usageQuantity" type="number" min="1" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} required />
-          <button className="button primary-button full-button" type="submit" disabled={busy || !customers.length || !plans.length || Boolean(selectedInvoice)}>
-            {selectedInvoice ? "Invoice already generated" : busy ? "Saving…" : "Add usage"}
+      {/* Notice Banner */}
+      {(error || success) && (
+        <div
+          className={`flex items-start justify-between gap-3 rounded-2xl border p-4 text-sm ${
+            error
+              ? "border-rose-300 bg-rose-50 text-rose-800"
+              : "border-jade-300 bg-jade-50 text-jade-800"
+          }`}
+          role="status"
+        >
+          <div className="flex items-center gap-2">
+            {error ? (
+              <AlertCircle size={16} className="shrink-0 text-rose-700" />
+            ) : (
+              <Check size={16} className="shrink-0 text-jade-700" />
+            )}
+            <span>{error || success}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setSuccess("");
+            }}
+            className="text-ink-400 hover:text-ink-700"
+            aria-label="Dismiss notice"
+          >
+            <X size={15} />
           </button>
+        </div>
+      )}
+
+      {/* SECTION 1: Metered Usage Ledger & Entry */}
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.4fr)]">
+        {/* Record Billable Usage Form */}
+        <form
+          className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card"
+          onSubmit={addUsage}
+        >
+          <div className="mb-4 flex items-center justify-between">
+            <div className="grid h-10 w-10 place-items-center rounded-xl bg-champagne-50 border border-champagne-200 text-champagne-700">
+              <Plus size={19} strokeWidth={2.2} />
+            </div>
+            <span className="rounded-full bg-ivory-200 px-2.5 py-0.5 text-[10px] font-bold text-ink-600">
+              Usage Logging
+            </span>
+          </div>
+
+          <h2 className="font-display text-base font-bold text-ink-950">
+            Record Billable Usage
+          </h2>
+          <p className="mt-1 text-xs text-ink-500 leading-relaxed">
+            Record metered consumption for {formatPeriodLabel(period)}. The plan’s price is snapshotted immediately.
+          </p>
+
+          <div className="mt-5 space-y-4">
+            <div>
+              <label
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+                htmlFor="usageCustomer"
+              >
+                Customer Account <span className="text-rose-500">*</span>
+              </label>
+              <select
+                id="usageCustomer"
+                value={customerId}
+                onChange={(event) => setCustomerId(event.target.value)}
+                required
+                disabled={!customers.length}
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20 disabled:opacity-60"
+              >
+                {!customers.length && <option value="">No customers found — add one first</option>}
+                {customers.map((c) => (
+                  <option key={c._id} value={c._id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+                htmlFor="usagePlan"
+              >
+                Billing Plan <span className="text-rose-500">*</span>
+              </label>
+              <select
+                id="usagePlan"
+                value={planId}
+                onChange={(event) => setPlanId(event.target.value)}
+                required
+                disabled={!plans.length}
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20 disabled:opacity-60"
+              >
+                {!plans.length && <option value="">No plans found — create one first</option>}
+                {plans.map((p) => (
+                  <option key={p._id} value={p._id}>
+                    {p.name} · {formatMoney(p.unitPricePaise)} / {p.unitLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+                htmlFor="usageQuantity"
+              >
+                Quantity Units <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="usageQuantity"
+                type="number"
+                min="1"
+                step="1"
+                value={quantity}
+                onChange={(event) => setQuantity(event.target.value)}
+                required
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm font-mono text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+              />
+            </div>
+
+            {/* Live calculation preview */}
+            {selectedPlan && Number(quantity) > 0 && (
+              <div className="rounded-xl border border-ivory-200 bg-ivory-50 p-3 text-xs text-ink-600">
+                <div className="flex items-center justify-between">
+                  <span>Unit price:</span>
+                  <span className="font-mono font-semibold text-ink-900">
+                    {formatMoney(selectedPlan.unitPricePaise)} / {selectedPlan.unitLabel}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between border-t border-ivory-200 pt-1 text-ink-900 font-bold">
+                  <span>Calculated row total:</span>
+                  <span className="font-mono text-jade-800">
+                    {formatMoney(Number(quantity) * selectedPlan.unitPricePaise)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {selectedInvoice && (
+              <div className="rounded-xl border border-champagne-300 bg-champagne-50 p-3 text-xs text-champagne-900 leading-relaxed">
+                <span className="font-bold">Notice:</span> A draft invoice already exists for this customer in {period}. Generating invoices locks usage from further modifications.
+              </div>
+            )}
+
+            <button
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-forest-900 hover:bg-forest-850 px-4 py-2.5 text-xs font-bold text-ivory-100 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+              type="submit"
+              disabled={
+                busy ||
+                !customers.length ||
+                !plans.length ||
+                Boolean(selectedInvoice)
+              }
+            >
+              {selectedInvoice
+                ? "Invoice Already Generated"
+                : busy
+                ? "Recording Usage…"
+                : "Log Usage Record"}
+            </button>
+          </div>
         </form>
 
-        <section className="surface usage-card">
-          <div className="list-heading">
-            <div><div className="eyebrow">{period}</div><h2>Usage records</h2></div>
-            <span className="count-badge">{usageRecords.length}</span>
+        {/* Logged Usage for Period Table */}
+        <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-ivory-200 pb-4">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+                Cycle Metered Items
+              </p>
+              <h2 className="mt-0.5 font-display text-base font-bold text-ink-950">
+                Logged Usage for {formatPeriodLabel(period)}
+              </h2>
+            </div>
+            <span className="rounded-full bg-ivory-200 px-2.5 py-0.5 text-xs font-bold text-ink-700">
+              {usageRecords.length} record{usageRecords.length === 1 ? "" : "s"}
+            </span>
           </div>
-          {loading ? <div className="empty-state"><p>Loading usage…</p></div> : usageRecords.length ? <div className="usage-list">
-            {usageRecords.map((record) => {
-              const locked = invoices.some((invoice) => invoice.customerId === record.customerId && invoice.period === record.period);
-              return <article className="usage-row" key={record._id}>
-                <div className="usage-info">
-                  <strong>{record.customerNameSnapshot} · {record.planNameSnapshot}</strong>
-                  <span>{record.quantity} {record.unitLabelSnapshot} × {formatMoney(record.unitPricePaiseSnapshot)}</span>
-                </div>
-                <strong className="plan-price">{formatMoney(record.quantity * record.unitPricePaiseSnapshot)}</strong>
-                {!locked && <button className="delete-button" type="button" onClick={() => removeUsage(record)}>Remove</button>}
-              </article>;
-            })}
-          </div> : <div className="empty-state"><div className="empty-icon">↗</div><strong>No usage this month</strong><p>Add billable usage to prepare an invoice.</p></div>}
 
-          <div className="invoice-total-row"><span>Uninvoiced period total</span><strong>{formatMoney(monthTotalPaise)}</strong></div>
-          <button className="button secondary-button full-button" type="button" onClick={generateInvoice} disabled={busy || !customerId || !usageRecords.some((record) => record.customerId === customerId) || Boolean(selectedInvoice)}>
-            {selectedInvoice ? `Draft invoice · ${formatMoney(selectedInvoice.totalPaise)}` : busy ? "Generating…" : "Generate invoice for selected customer"}
-          </button>
+          {loading ? (
+            <div className="py-12 text-center">
+              <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-ivory-400 border-t-jade-600" />
+              <p className="mt-3 text-xs text-ink-500">Loading period usage…</p>
+            </div>
+          ) : usageRecords.length > 0 ? (
+            <div className="divide-y divide-ivory-200 max-h-[360px] overflow-y-auto pr-1">
+              {usageRecords.map((record) => {
+                const isLocked = invoices.some(
+                  (inv) =>
+                    inv.customerId === record.customerId &&
+                    inv.period === record.period
+                );
+                const subtotal =
+                  record.quantity * record.unitPricePaiseSnapshot;
+
+                return (
+                  <article
+                    key={record._id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-2 last:pb-1"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-sm text-ink-950 truncate">
+                        {record.customerNameSnapshot}{" "}
+                        <span className="font-normal text-xs text-ink-500">
+                          · {record.planNameSnapshot}
+                        </span>
+                      </p>
+                      <p className="text-xs text-ink-500 flex items-center gap-1.5 mt-0.5">
+                        <span className="font-mono text-ink-700 font-medium">
+                          {record.quantity} {record.unitLabelSnapshot}
+                        </span>
+                        <span>×</span>
+                        <span className="font-mono text-ink-600">
+                          {formatMoney(record.unitPricePaiseSnapshot)}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono font-bold text-sm text-ink-950">
+                        {formatMoney(subtotal)}
+                      </span>
+
+                      {isLocked ? (
+                        <span
+                          className="grid h-8 w-8 place-items-center rounded-lg bg-ivory-200 text-ink-400"
+                          title="Locked by invoice"
+                        >
+                          <Lock size={14} />
+                        </span>
+                      ) : (
+                        <button
+                          className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 hover:bg-rose-50 hover:text-rose-600 transition"
+                          type="button"
+                          onClick={() => removeUsage(record)}
+                          title="Remove usage record"
+                          aria-label="Remove usage record"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="py-12 text-center">
+              <div className="mx-auto grid h-10 w-10 place-items-center rounded-2xl bg-ivory-200 text-ink-400">
+                <Receipt size={18} />
+              </div>
+              <p className="mt-3 text-xs font-semibold text-ink-800">
+                No metered usage logged for {formatPeriodLabel(period)}
+              </p>
+              <p className="mt-1 text-[11px] text-ink-500 max-w-xs mx-auto">
+                Select a customer and billing plan on the left to record usage units.
+              </p>
+            </div>
+          )}
+
+          {/* Period total & invoice generator CTA */}
+          <div className="border-t border-ivory-200 pt-4 space-y-3">
+            <div className="flex items-center justify-between text-xs text-ink-600">
+              <span>Uninvoiced period consumption:</span>
+              <strong className="font-mono text-sm text-ink-950">
+                {formatMoney(monthTotalPaise)}
+              </strong>
+            </div>
+
+            {selectedCustomer && (
+              <div className="rounded-xl border border-ivory-200 bg-ivory-50 p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                <div className="text-xs">
+                  <p className="font-semibold text-ink-900">
+                    Selected Customer: {selectedCustomer.name}
+                  </p>
+                  <p className="text-ink-500 text-[11px]">
+                    {selectedCustomerUninvoicedRecords.length} metered item{selectedCustomerUninvoicedRecords.length === 1 ? "" : "s"} logged ({formatMoney(selectedCustomerUninvoicedTotal)})
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={generateInvoice}
+                  disabled={
+                    busy ||
+                    !selectedCustomerUninvoicedRecords.length ||
+                    Boolean(selectedInvoice)
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-jade-600 hover:bg-jade-500 px-3.5 py-2 text-xs font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-50 shadow-sm shrink-0"
+                >
+                  <FileCheck2 size={14} />
+                  {selectedInvoice
+                    ? `Invoice Created (${formatMoney(selectedInvoice.totalPaise)})`
+                    : busy
+                    ? "Generating…"
+                    : `Generate Invoice (${formatMoney(selectedCustomerUninvoicedTotal)})`}
+                </button>
+              </div>
+            )}
+          </div>
         </section>
       </div>
 
-      <section className="surface invoice-list-card">
-        <div className="list-heading">
-          <div><div className="eyebrow">Generated from saved usage</div><h2>Invoices</h2></div>
-          <div className="invoice-actions">
-            <span className="count-badge" aria-label={`${filteredInvoices.length} invoices shown`}>{filteredInvoices.length}</span>
-            <button className="button secondary-button export-button" type="button" onClick={exportInvoices} disabled={!filteredInvoices.length}>Export CSV</button>
+      {/* SECTION 2: Invoices Directory & Reconciliation Console */}
+      <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card space-y-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-ivory-200 pb-4">
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+              Settlement & Reconciliation
+            </p>
+            <h2 className="mt-0.5 font-display text-lg font-bold text-ink-950">
+              Workspace Invoices
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Search Input */}
+            <div className="relative w-full sm:w-56">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
+              />
+              <input
+                type="search"
+                aria-label="Search invoices"
+                placeholder="Search invoices…"
+                value={invoiceSearch}
+                onChange={(event) => setInvoiceSearch(event.target.value)}
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 py-1.5 pl-8 pr-7 text-xs text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+              />
+              {invoiceSearch && (
+                <button
+                  type="button"
+                  onClick={() => setInvoiceSearch("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-700"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+
+            {/* Status Tabs */}
+            <div className="flex items-center rounded-xl border border-ivory-300 bg-ivory-50 p-1 text-xs">
+              {["all", "draft", "sent", "paid"].map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => setInvoiceStatus(status)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold capitalize transition ${
+                    invoiceStatus === status
+                      ? "bg-white text-ink-950 shadow-sm"
+                      : "text-ink-500 hover:text-ink-800"
+                  }`}
+                >
+                  {status}
+                </button>
+              ))}
+            </div>
+
+            {/* Export CSV button */}
+            <button
+              type="button"
+              onClick={exportInvoices}
+              disabled={!filteredInvoices.length}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-ivory-300 bg-white px-3 py-1.5 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download size={13} />
+              <span>Export CSV</span>
+            </button>
           </div>
         </div>
-        {invoices.length > 0 && <div className="invoice-tools">
-          <input aria-label="Search invoices" type="search" placeholder="Search customer or month" value={invoiceSearch} onChange={(event) => setInvoiceSearch(event.target.value)} />
-          <select aria-label="Filter invoices by status" value={invoiceStatus} onChange={(event) => setInvoiceStatus(event.target.value)}>
-            <option value="all">All statuses</option>
-            <option value="draft">Draft</option>
-            <option value="sent">Sent</option>
-            <option value="paid">Paid</option>
-          </select>
-        </div>}
-        {filteredInvoices.length ? <div className="invoice-list">
-          {filteredInvoices.map((invoice) => <article className="invoice-item" key={invoice._id}>
-            <div className="invoice-row">
-              <div className="invoice-mark">₹</div>
-              <div className="invoice-info"><strong>{invoice.customerNameSnapshot}</strong><span>{invoice.period} · <span className={`invoice-status status-${invoice.status}`}>{invoice.status}</span></span></div>
-              <strong className="plan-price">{formatMoney(invoice.totalPaise)}</strong>
-              <button className="text-button invoice-detail-button" type="button" aria-expanded={expandedInvoiceId === invoice._id} onClick={() => setExpandedInvoiceId(expandedInvoiceId === invoice._id ? "" : invoice._id)}>
-                {expandedInvoiceId === invoice._id ? "Hide" : "Details"}
-              </button>
-              {invoice.status !== "paid" && <button className="delete-button invoice-status-button" type="button" disabled={busy} onClick={() => advanceInvoice(invoice)}>
-                {invoice.status === "draft" ? "Mark sent" : "Mark paid"}
-              </button>}
+
+        {/* Invoices List */}
+        {filteredInvoices.length > 0 ? (
+          <div className="divide-y divide-ivory-200">
+            {filteredInvoices.map((invoice) => {
+              const isExpanded = expandedInvoiceId === invoice._id;
+
+              return (
+                <article key={invoice._id} className="py-4 first:pt-2 last:pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-ivory-200 border border-ivory-300 text-xs font-bold text-ink-700 font-display">
+                        <ReceiptText size={18} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-sm text-ink-950 truncate">
+                          {invoice.customerNameSnapshot}
+                        </p>
+                        <p className="text-xs text-ink-500 flex items-center gap-2 mt-0.5">
+                          <span className="font-mono text-ink-700 font-medium">
+                            Cycle: {invoice.period}
+                          </span>
+                          <span>·</span>
+                          <span>{invoice.lineItems?.length || 0} line item{invoice.lineItems?.length === 1 ? "" : "s"}</span>
+                          <span>·</span>
+                          <span className="font-mono text-[10px] text-ink-400">
+                            #{invoice._id.slice(-6)}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-mono font-bold text-base text-ink-950">
+                        {formatMoney(invoice.totalPaise)}
+                      </span>
+
+                      <InvoiceStatusPill status={invoice.status} />
+
+                      {/* Expand details toggle */}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedInvoiceId(isExpanded ? "" : invoice._id)
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-ivory-300 px-2.5 py-1 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition"
+                        aria-expanded={isExpanded}
+                      >
+                        <span>{isExpanded ? "Hide" : "Details"}</span>
+                        {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                      </button>
+
+                      {/* Advance status action button */}
+                      {invoice.status !== "paid" && (
+                        <button
+                          type="button"
+                          onClick={() => advanceInvoice(invoice)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-forest-900 hover:bg-forest-850 px-3 py-1.5 text-xs font-bold text-ivory-100 transition shadow-sm disabled:opacity-60"
+                        >
+                          {invoice.status === "draft" ? (
+                            <>
+                              <Send size={12} />
+                              <span>Mark Sent</span>
+                            </>
+                          ) : (
+                            <>
+                              <Check size={12} />
+                              <span>Mark Paid</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Expanded Itemized Breakdown Drawer */}
+                  {isExpanded && (
+                    <div className="mt-3 rounded-xl border border-ivory-300 bg-ivory-50/80 p-4 space-y-3">
+                      <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-ink-500 border-b border-ivory-200 pb-2">
+                        <span>Itemized Consumption Breakdown</span>
+                        <span className="font-mono">Reference: {invoice._id}</span>
+                      </div>
+
+                      <div className="divide-y divide-ivory-200">
+                        {(invoice.lineItems || []).map((line, index) => (
+                          <div
+                            key={`${invoice._id}-${index}`}
+                            className="flex items-center justify-between py-2 text-xs"
+                          >
+                            <div>
+                              <span className="font-semibold text-ink-900">
+                                {line.description}
+                              </span>
+                              <span className="ml-2 text-ink-500">
+                                ({line.quantity} {line.unitLabel} × {formatMoney(line.unitPricePaise)})
+                              </span>
+                            </div>
+                            <span className="font-mono font-semibold text-ink-950">
+                              {formatMoney(line.lineTotalPaise)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between border-t border-ivory-300 pt-2 text-sm font-bold text-ink-950">
+                        <span>Total Invoice Amount</span>
+                        <span className="font-mono text-jade-900 text-base">
+                          {formatMoney(invoice.totalPaise)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="py-16 text-center">
+            <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-ivory-200 text-ink-400">
+              <ReceiptText size={22} />
             </div>
-            {expandedInvoiceId === invoice._id && <div className="invoice-detail">
-              {(invoice.lineItems || []).map((line, index) => <div className="invoice-line" key={`${invoice._id}-${index}`}>
-                <span>{line.description} · {line.quantity} {line.unitLabel} × {formatMoney(line.unitPricePaise)}</span>
-                <strong>{formatMoney(line.lineTotalPaise)}</strong>
-              </div>)}
-              <div className="invoice-detail-total"><span>Total</span><strong>{formatMoney(invoice.totalPaise)}</strong></div>
-            </div>}
-          </article>)}
-        </div> : invoices.length ? <div className="empty-state"><strong>No matching invoices</strong><p>Try a different customer, billing month, or status.</p></div> : <div className="empty-state"><strong>No invoices yet</strong><p>Generate one after adding a customer’s usage for the month.</p></div>}
+            <p className="mt-3 text-sm font-semibold text-ink-800">
+              {invoiceSearch || invoiceStatus !== "all"
+                ? "No matching invoices found"
+                : "No invoices generated yet"}
+            </p>
+            <p className="mt-1 text-xs text-ink-500 max-w-sm mx-auto">
+              {invoiceSearch || invoiceStatus !== "all"
+                ? "Try adjusting search terms or status filters."
+                : "Record customer usage in the section above and click 'Generate Invoice' to create your first draft invoice."}
+            </p>
+          </div>
+        )}
       </section>
     </section>
   );

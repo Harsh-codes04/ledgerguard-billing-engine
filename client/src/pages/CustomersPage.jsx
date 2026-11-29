@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { Mail, Plus, Search, Trash2, UsersRound } from "lucide-react";
+import {
+  AlertCircle,
+  Building2,
+  Check,
+  Mail,
+  Plus,
+  Search,
+  Trash2,
+  UsersRound,
+  X,
+} from "lucide-react";
 import { apiRequest } from "../api.js";
 
 export default function CustomersPage() {
@@ -9,11 +19,13 @@ export default function CustomersPage() {
   const [notice, setNotice] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [customerToDelete, setCustomerToDelete] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
     apiRequest("/api/customers", { signal: controller.signal })
-      .then((data) => setCustomers(data.customers))
+      .then((data) => setCustomers(data.customers || []))
       .catch((error) => {
         if (error.name !== "AbortError") setNotice({ type: "error", text: error.message });
       })
@@ -24,8 +36,15 @@ export default function CustomersPage() {
   const filteredCustomers = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return customers;
-    return customers.filter((customer) => `${customer.name} ${customer.email}`.toLowerCase().includes(query));
+    return customers.filter(
+      (customer) =>
+        `${customer.name} ${customer.email || ""}`.toLowerCase().includes(query)
+    );
   }, [customers, search]);
+
+  const customersWithEmailCount = useMemo(() => {
+    return customers.filter((c) => Boolean(c.email)).length;
+  }, [customers]);
 
   async function addCustomer(event) {
     event.preventDefault();
@@ -34,11 +53,13 @@ export default function CustomersPage() {
     try {
       const data = await apiRequest("/api/customers", {
         method: "POST",
-        body: { name: fields.name, email: fields.email },
+        body: { name: fields.name.trim(), email: fields.email.trim() },
       });
-      setCustomers((current) => [...current, data.customer].sort((a, b) => a.name.localeCompare(b.name)));
+      setCustomers((current) =>
+        [...current, data.customer].sort((a, b) => a.name.localeCompare(b.name))
+      );
       setFields({ name: "", email: "" });
-      setNotice({ type: "success", text: `${data.customer.name} was added to this workspace.` });
+      setNotice({ type: "success", text: `“${data.customer.name}” was successfully added to your workspace.` });
     } catch (error) {
       setNotice({ type: "error", text: error.message });
     } finally {
@@ -46,81 +67,316 @@ export default function CustomersPage() {
     }
   }
 
-  async function removeCustomer(customer) {
-    if (!window.confirm(`Remove ${customer.name} from this workspace?`)) return;
+  async function confirmRemoveCustomer() {
+    if (!customerToDelete) return;
     setNotice(null);
+    setDeletingId(customerToDelete._id);
     try {
-      await apiRequest(`/api/customers/${customer._id}`, { method: "DELETE" });
-      setCustomers((current) => current.filter((item) => item._id !== customer._id));
-      setNotice({ type: "success", text: "Customer removed." });
+      await apiRequest(`/api/customers/${customerToDelete._id}`, { method: "DELETE" });
+      setCustomers((current) => current.filter((item) => item._id !== customerToDelete._id));
+      setNotice({ type: "success", text: `Removed “${customerToDelete.name}” from this workspace.` });
+      setCustomerToDelete(null);
     } catch (error) {
       setNotice({ type: "error", text: error.message });
+    } finally {
+      setDeletingId(null);
     }
   }
 
   return (
     <div className="space-y-7">
+      {/* Header bar */}
       <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[0.16em] text-teal-700">Your workspace</p>
-          <h1 className="mt-2 text-3xl font-extrabold tracking-tight text-slate-900">Customers</h1>
-          <p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">Keep customer contacts together before you start recording usage.</p>
+          <div className="inline-flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[0.2em] text-jade-700">
+            <span>Workspace Directory</span>
+          </div>
+          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-ink-950">
+            Customer Accounts
+          </h1>
+          <p className="mt-1 text-sm text-ink-500 max-w-xl">
+            Register billable client organizations and associates to track plan subscriptions and metered usage.
+          </p>
         </div>
-        <div className="inline-flex items-center gap-2 self-start rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm sm:self-auto">
-          <UsersRound size={17} className="text-teal-700" /> {customers.length} {customers.length === 1 ? "customer" : "customers"}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-2 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card">
+            <UsersRound size={16} className="text-jade-700" />
+            <span>{customers.length} total customers</span>
+          </div>
+          <div className="inline-flex items-center gap-2 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card">
+            <Mail size={16} className="text-champagne-600" />
+            <span>{customersWithEmailCount} with email</span>
+          </div>
         </div>
       </section>
 
-      {notice && <p className={`rounded-xl border px-4 py-3 text-sm ${notice.type === "error" ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`} role="status">{notice.text}</p>}
-
-      <section className="grid items-start gap-5 xl:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.5fr)]">
-        <form className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6" onSubmit={addCustomer}>
-          <div className="mb-5 grid h-10 w-10 place-items-center rounded-xl bg-teal-50 text-teal-700"><Plus size={20} /></div>
-          <h2 className="text-lg font-bold text-slate-900">Add a customer</h2>
-          <p className="mt-1 text-sm leading-6 text-slate-500">Add a name and optional email address.</p>
-          <label className="mt-5 block text-sm font-semibold text-slate-700" htmlFor="customer-name">Name</label>
-          <input className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none transition placeholder:text-slate-400 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10" id="customer-name" value={fields.name} onChange={(event) => setFields({ ...fields, name: event.target.value })} maxLength="120" placeholder="e.g. Northstar Studio" required />
-          <label className="mt-4 block text-sm font-semibold text-slate-700" htmlFor="customer-email">Email <span className="font-normal text-slate-400">(optional)</span></label>
-          <div className="relative mt-1.5">
-            <Mail className="absolute left-3.5 top-3.5 text-slate-400" size={16} />
-            <input className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-10 pr-3.5 text-sm outline-none transition placeholder:text-slate-400 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10" id="customer-email" type="email" value={fields.email} onChange={(event) => setFields({ ...fields, email: event.target.value })} maxLength="254" placeholder="name@company.com" />
+      {/* Notice Alert */}
+      {notice && (
+        <div
+          className={`flex items-start justify-between gap-3 rounded-2xl border p-4 text-sm ${
+            notice.type === "error"
+              ? "border-rose-300 bg-rose-50 text-rose-800"
+              : "border-jade-300 bg-jade-50 text-jade-800"
+          }`}
+          role="status"
+        >
+          <div className="flex items-center gap-2">
+            {notice.type === "error" ? (
+              <AlertCircle size={16} className="shrink-0 text-rose-700" />
+            ) : (
+              <Check size={16} className="shrink-0 text-jade-700" />
+            )}
+            <span>{notice.text}</span>
           </div>
-          <button className="mt-5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white transition hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60" type="submit" disabled={saving}>
-            <Plus size={16} /> {saving ? "Saving…" : "Add customer"}
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-ink-400 hover:text-ink-700 transition"
+            aria-label="Dismiss notice"
+          >
+            <X size={16} />
           </button>
+        </div>
+      )}
+
+      {/* Main Grid: Add Customer Form + Directory Table */}
+      <section className="grid items-start gap-6 xl:grid-cols-[minmax(300px,0.75fr)_minmax(0,1.45fr)]">
+        {/* Customer Creation Form */}
+        <form
+          className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card"
+          onSubmit={addCustomer}
+        >
+          <div className="mb-4 flex items-center justify-between">
+            <div className="grid h-10 w-10 place-items-center rounded-xl bg-jade-50 border border-jade-200 text-jade-700">
+              <Plus size={19} strokeWidth={2.2} />
+            </div>
+            <span className="rounded-full bg-ivory-200 px-2 py-0.5 text-[10px] font-bold text-ink-500">
+              New Profile
+            </span>
+          </div>
+
+          <h2 className="font-display text-base font-bold text-ink-950">
+            Add Customer Profile
+          </h2>
+          <p className="mt-1 text-xs text-ink-500 leading-relaxed">
+            Specify client company name and optional billing email address.
+          </p>
+
+          <div className="mt-5 space-y-4">
+            <div>
+              <label
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+                htmlFor="customer-name"
+              >
+                Customer Name <span className="text-rose-500">*</span>
+              </label>
+              <input
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+                id="customer-name"
+                value={fields.name}
+                onChange={(event) => setFields({ ...fields, name: event.target.value })}
+                maxLength="120"
+                placeholder="e.g. Hyperion Systems Ltd"
+                required
+              />
+            </div>
+
+            <div>
+              <label
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+                htmlFor="customer-email"
+              >
+                Billing Email <span className="font-normal text-ink-400">(optional)</span>
+              </label>
+              <div className="relative">
+                <Mail className="absolute left-3.5 top-3 text-ink-400" size={16} />
+                <input
+                  className="w-full rounded-xl border border-ivory-300 bg-ivory-50 py-2.5 pl-10 pr-3.5 text-sm text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+                  id="customer-email"
+                  type="email"
+                  value={fields.email}
+                  onChange={(event) => setFields({ ...fields, email: event.target.value })}
+                  maxLength="254"
+                  placeholder="billing@company.com"
+                />
+              </div>
+            </div>
+
+            <button
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-forest-900 hover:bg-forest-850 px-4 py-2.5 text-xs font-bold text-ivory-100 transition shadow-sm disabled:cursor-wait disabled:opacity-60"
+              type="submit"
+              disabled={saving || !fields.name.trim()}
+            >
+              <Plus size={15} />
+              {saving ? "Saving Customer…" : "Add to Workspace"}
+            </button>
+          </div>
         </form>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div><p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">Directory</p><h2 className="mt-1 text-lg font-bold text-slate-900">All customers</h2></div>
-            <label className="relative block sm:w-64">
-              <Search size={16} className="absolute left-3 top-3.5 text-slate-400" />
-              <input className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none transition placeholder:text-slate-400 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10" type="search" placeholder="Search customers" aria-label="Search customers" value={search} onChange={(event) => setSearch(event.target.value)} />
-            </label>
+        {/* Customer Directory Table */}
+        <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center border-b border-ivory-200 pb-4">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+                All Workspace Records
+              </p>
+              <h2 className="mt-0.5 font-display text-base font-bold text-ink-950">
+                Customer List
+                {search && (
+                  <span className="ml-2 text-xs font-normal text-ink-500">
+                    ({filteredCustomers.length} of {customers.length})
+                  </span>
+                )}
+              </h2>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative w-full sm:w-64">
+              <Search
+                size={15}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
+              />
+              <input
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 py-2 pl-9 pr-8 text-xs text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+                type="search"
+                placeholder="Search by name or email…"
+                aria-label="Search customers"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-700"
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
           </div>
 
-          {loading ? <div className="py-16 text-center text-sm text-slate-500">Loading customers…</div> : filteredCustomers.length ? (
-            <div className="mt-5 divide-y divide-slate-100">
-              {filteredCustomers.map((customer) => (
-                <article key={customer._id} className="flex items-center gap-3 py-4 first:pt-1 last:pb-1">
-                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-50 text-sm font-extrabold text-teal-800">{customer.name.slice(0, 1).toUpperCase()}</span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-slate-800">{customer.name}</p>
-                    <p className="mt-1 truncate text-xs text-slate-500">{customer.email || "No email added"}</p>
-                  </div>
-                  <button className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600" type="button" onClick={() => removeCustomer(customer)} aria-label={`Remove ${customer.name}`} title="Remove customer"><Trash2 size={16} /></button>
-                </article>
-              ))}
+          {loading ? (
+            <div className="py-16 text-center">
+              <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-ivory-400 border-t-jade-600" />
+              <p className="mt-3 text-xs text-ink-500">Loading workspace customers…</p>
+            </div>
+          ) : filteredCustomers.length > 0 ? (
+            <div className="divide-y divide-ivory-200">
+              {filteredCustomers.map((customer) => {
+                const initials = customer.name
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((p) => p[0])
+                  .join("")
+                  .toUpperCase();
+
+                return (
+                  <article
+                    key={customer._id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-3 last:pb-1 group"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-ivory-200 border border-ivory-300 text-xs font-bold text-ink-700 font-display">
+                        {initials || "C"}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-sm text-ink-950">
+                          {customer.name}
+                        </p>
+                        <p className="truncate text-xs text-ink-500 flex items-center gap-1.5 mt-0.5">
+                          {customer.email ? (
+                            <span>{customer.email}</span>
+                          ) : (
+                            <span className="italic text-ink-400">No email registered</span>
+                          )}
+                          <span className="text-ivory-400">·</span>
+                          <span className="font-mono text-[10px] text-ink-400">
+                            ID: {customer._id.slice(-6)}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-rose-50 hover:text-rose-600 focus-visible:ring-2 focus-visible:ring-rose-500/20"
+                        type="button"
+                        onClick={() => setCustomerToDelete(customer)}
+                        aria-label={`Remove customer ${customer.name}`}
+                        title="Remove customer"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           ) : (
             <div className="py-16 text-center">
-              <span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-slate-50 text-slate-400"><UsersRound size={22} /></span>
-              <p className="mt-4 font-semibold text-slate-700">{search ? "No matches" : "Your customer list is empty"}</p>
-              <p className="mt-1 text-sm text-slate-500">{search ? "Try another name or email." : "Add your first customer with the form."}</p>
+              <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-ivory-200 text-ink-400">
+                <UsersRound size={22} />
+              </div>
+              <p className="mt-3 text-sm font-semibold text-ink-800">
+                {search ? "No matching customers found" : "No customers registered yet"}
+              </p>
+              <p className="mt-1 text-xs text-ink-500 max-w-sm mx-auto">
+                {search
+                  ? `No customer matches the query “${search}”. Check spelling or clear search.`
+                  : "Add your first client profile using the form to start tracking subscriptions and usage."}
+              </p>
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="mt-3 text-xs font-semibold text-jade-700 hover:underline"
+                >
+                  Clear filter
+                </button>
+              )}
             </div>
           )}
         </section>
       </section>
+
+      {/* Delete Confirmation Modal */}
+      {customerToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-forest-950/60 backdrop-blur-sm"
+            onClick={() => setCustomerToDelete(null)}
+          />
+          <div className="relative w-full max-w-md rounded-2xl border border-ivory-300 bg-white p-6 shadow-modal">
+            <h3 className="font-display text-base font-bold text-ink-950">
+              Remove Customer?
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-ink-600">
+              Are you sure you want to remove <span className="font-bold text-ink-900">{customerToDelete.name}</span> from this workspace?
+              Existing invoices will retain historical snapshot data.
+            </p>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setCustomerToDelete(null)}
+                className="rounded-xl border border-ivory-300 px-3.5 py-2 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmRemoveCustomer}
+                disabled={deletingId === customerToDelete._id}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white transition disabled:opacity-60"
+              >
+                {deletingId === customerToDelete._id ? "Removing…" : "Confirm Removal"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
