@@ -33,6 +33,8 @@ npm run keys:generate --workspace server
 
 Keep the private key value on the server and out of GitHub. The client example uses `http://localhost:5000/api`; change it if your API uses a different port. Workspace registration uses MongoDB transactions, so use Atlas or a local replica set.
 
+If the API cannot read a JWT key during startup, replace both key values with the complete pair printed by the generator. Do not mix keys from separate runs. The server accepts the generated base64 values or PEM-formatted keys.
+
 Open two terminals in the project folder. Run the API in one:
 
 ```powershell
