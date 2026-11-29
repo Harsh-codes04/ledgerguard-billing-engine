@@ -3,11 +3,14 @@ import { ArrowDownRight, ArrowUpRight, FileSpreadsheet, ReceiptText } from "luci
 import { apiRequest } from "../api.js";
 import { formatMoney } from "../format.js";
 import BillingPanel from "../components/BillingPanel.jsx";
+import { useAuth } from "../context/AuthContext.jsx";
 
 export default function InvoicesPage() {
+  const { workspaceSocket } = useAuth();
   const [data, setData] = useState({ customers: [], plans: [], invoices: [] });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -28,7 +31,14 @@ export default function InvoicesPage() {
       })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, []);
+  }, [refreshKey]);
+
+  useEffect(() => {
+    if (!workspaceSocket) return undefined;
+    const refreshInvoices = () => setRefreshKey((key) => key + 1);
+    workspaceSocket.on("workspace:changed", refreshInvoices);
+    return () => workspaceSocket.off("workspace:changed", refreshInvoices);
+  }, [workspaceSocket]);
 
   const stats = useMemo(() => {
     const paid = data.invoices.filter((i) => i.status === "paid");

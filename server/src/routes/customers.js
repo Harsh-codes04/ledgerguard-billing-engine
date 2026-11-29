@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { authMiddleware } from "../middleware/authMiddleware.js";
 import { authorizeRoles } from "../middleware/rbacMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
+import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
 
 const router = Router();
 
@@ -34,6 +35,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     name,
     email,
   });
+  publishWorkspaceUpdate(req.tenantId, { resource: "customers", action: "created" });
   return res.status(201).json({ customer });
 });
 
@@ -64,6 +66,7 @@ router.delete("/:customerId", authorizeRoles("OrgAdmin", "BillingManager"), asyn
     return res.status(404).json({ message: "Customer was not found in this workspace." });
   }
 
+  publishWorkspaceUpdate(req.tenantId, { resource: "customers", action: "removed" });
   return res.json({ message: "Customer removed." });
 });
 

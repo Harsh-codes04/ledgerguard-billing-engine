@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { io } from "socket.io-client";
+import { API_ORIGIN } from "../services/api.js";
 import { apiRequest } from "../services/api.js";
 
 const AuthContext = createContext(null);
@@ -8,6 +10,8 @@ export function AuthProvider({ children }) {
   const [tenant, setTenant] = useState(null);
   const [loading, setLoading] = useState(true);
   const [sessionError, setSessionError] = useState("");
+  const [workspaceSocket, setWorkspaceSocket] = useState(null);
+  const [realtimeStatus, setRealtimeStatus] = useState("offline");
 
   const saveSession = useCallback((session) => {
     setUser(session.user);
@@ -31,6 +35,31 @@ export function AuthProvider({ children }) {
 
     return () => { active = false; };
   }, [saveSession]);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setWorkspaceSocket(null);
+      setRealtimeStatus("offline");
+      return undefined;
+    }
+
+    const socket = io(API_ORIGIN, { withCredentials: true });
+    setWorkspaceSocket(socket);
+    setRealtimeStatus("connecting");
+    socket.on("connect", () => {
+      socket.emit("workspace:ping", (response) => {
+        setRealtimeStatus(response?.connected ? "connected" : "offline");
+      });
+    });
+    socket.on("disconnect", () => setRealtimeStatus("connecting"));
+    socket.on("connect_error", () => setRealtimeStatus("offline"));
+
+    return () => {
+      socket.disconnect();
+      setWorkspaceSocket((current) => current === socket ? null : current);
+      setRealtimeStatus("offline");
+    };
+  }, [user?.id]);
 
   const login = useCallback(async (credentials) => {
     const session = await apiRequest("/auth/login", { method: "POST", body: credentials });
@@ -58,10 +87,12 @@ export function AuthProvider({ children }) {
     tenant,
     loading,
     sessionError,
+    workspaceSocket,
+    realtimeStatus,
     login,
     registerTenant,
     logout,
-  }), [user, tenant, loading, sessionError, login, registerTenant, logout]);
+  }), [user, tenant, loading, sessionError, workspaceSocket, realtimeStatus, login, registerTenant, logout]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

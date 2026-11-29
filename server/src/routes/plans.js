@@ -2,6 +2,7 @@ import { Router } from "express";
 import { authMiddleware } from "../middleware/authMiddleware.js";
 import { authorizeRoles } from "../middleware/rbacMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
+import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -37,6 +38,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     unitLabel,
     unitPricePaise,
   });
+  publishWorkspaceUpdate(req.tenantId, { resource: "plans", action: "created" });
   return res.status(201).json({ plan });
 });
 

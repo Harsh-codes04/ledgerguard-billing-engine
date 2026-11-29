@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   ArrowDownRight,
   ArrowRight,
@@ -6,21 +6,17 @@ import {
   BarChart3,
   Boxes,
   Check,
-  CheckCircle2,
-  Clock,
-  Coins,
-  FileText,
   Plus,
   ReceiptText,
   RefreshCw,
-  Shield,
-  TrendingUp,
   UsersRound,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { formatMoney } from "../format.js";
+
+const BillingHistoryChart = lazy(() => import("../components/BillingHistoryChart.jsx"));
 
 function MetricCard({ label, value, subtext, icon: Icon, badge, tint = "jade" }) {
   const tintStyles = {
@@ -87,7 +83,7 @@ function StatusBadge({ status }) {
 }
 
 export default function Overview() {
-  const { user, tenant } = useAuth();
+  const { tenant, workspaceSocket, realtimeStatus } = useAuth();
   const now = new Date();
   const dashboardPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [summary, setSummary] = useState({ customers: [], plans: [], invoices: [] });
@@ -120,6 +116,13 @@ export default function Overview() {
       .finally(() => setLoading(false));
     return () => controller.abort();
   }, [refreshKey, dashboardPeriod]);
+
+  useEffect(() => {
+    if (!workspaceSocket) return undefined;
+    const refreshSummary = () => setRefreshKey((key) => key + 1);
+    workspaceSocket.on("workspace:changed", refreshSummary);
+    return () => workspaceSocket.off("workspace:changed", refreshSummary);
+  }, [workspaceSocket]);
 
   const totals = useMemo(() => {
     const paid = summary.invoices.filter((invoice) => invoice.status === "paid");
@@ -166,6 +169,30 @@ export default function Overview() {
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
       .slice(0, 5);
   }, [summary.invoices]);
+
+  const billingChartData = useMemo(() => ({
+    labels: (analytics.history || []).map((row) =>
+      new Date(`${row.period}-01T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" })
+    ),
+    datasets: [
+      {
+        label: "Collected",
+        data: (analytics.history || []).map((row) => row.paidPaise || 0),
+        backgroundColor: "#1c8c64",
+        borderRadius: 5,
+        maxBarThickness: 38,
+        stack: "billing",
+      },
+      {
+        label: "Outstanding",
+        data: (analytics.history || []).map((row) => row.outstandingPaise || 0),
+        backgroundColor: "#d7aa5a",
+        borderRadius: 5,
+        maxBarThickness: 38,
+        stack: "billing",
+      },
+    ],
+  }), [analytics.history]);
 
   return (
     <div className="space-y-7 sm:space-y-8">
@@ -214,6 +241,13 @@ export default function Overview() {
             >
               <RefreshCw size={14} className={loading ? "animate-spin text-jade-400" : ""} />
             </button>
+            <span
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-forest-750 bg-forest-850 px-3 text-[11px] font-semibold text-ink-300"
+              title="Live workspace update connection"
+            >
+              <span className={`h-2 w-2 rounded-full ${realtimeStatus === "connected" ? "bg-jade-400" : realtimeStatus === "connecting" ? "bg-champagne-400 animate-pulse" : "bg-ink-500"}`} />
+              <span className="hidden sm:inline">{realtimeStatus === "connected" ? "Live" : realtimeStatus === "connecting" ? "Reconnecting" : "Offline"}</span>
+            </span>
           </div>
         </div>
       </section>
@@ -284,40 +318,15 @@ export default function Overview() {
           {loading ? (
             <div className="grid h-48 place-items-center text-sm text-ink-500">Loading billing history…</div>
           ) : analytics.history?.length ? (
-            <div className="grid grid-cols-6 items-end gap-2 pt-5 sm:gap-4" role="img" aria-label="Monthly invoice totals divided into collected and outstanding amounts">
-              {analytics.history.map((row) => {
-                const total = Math.max(0, row.totalPaise || 0);
-                const paid = Math.min(total, Math.max(0, row.paidPaise || 0));
-                const month = new Date(`${row.period}-01T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" });
-                const height = total ? Math.max(5, (total / Math.max(...analytics.history.map((item) => item.totalPaise || 0), 1)) * 100) : 0;
-                return (
-                  <div key={row.period} className="flex min-w-0 flex-col items-center gap-2">
-                    <span className="text-[10px] font-semibold tabular-nums text-ink-500" title={`${formatMoney(total)} billed`}>
-                      {row.invoiceCount || 0}
-                    </span>
-                    <div className="flex h-36 w-full items-end justify-center rounded-t-xl bg-ivory-100/70 px-1">
-                      <div
-                        className="flex w-8 max-w-full flex-col-reverse overflow-hidden rounded-t-md bg-ivory-300 transition-all duration-500"
-                        style={{ height: `${height}%` }}
-                        title={`${row.period}: ${formatMoney(paid)} collected, ${formatMoney(Math.max(0, total - paid))} outstanding`}
-                      >
-                        {total > 0 && (
-                          <>
-                            <div className="bg-jade-600" style={{ height: `${(paid / total) * 100}%` }} />
-                            <div className="flex-1 bg-champagne-500" />
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <span className="text-[10px] font-bold text-ink-600">{month}</span>
-                  </div>
-                );
-              })}
+            <div className="h-48 pt-5" aria-label="Chart of collected and outstanding invoices over six months">
+              <Suspense fallback={<div className="grid h-full place-items-center text-xs text-ink-500">Loading chart…</div>}>
+                <BillingHistoryChart data={billingChartData} />
+              </Suspense>
             </div>
           ) : (
             <div className="grid h-48 place-items-center text-sm text-ink-500">No billing history for this workspace yet.</div>
           )}
-          <p className="mt-3 text-[11px] text-ink-500">Numbers above the bars show invoice count. Bar height reflects invoiced value.</p>
+          <p className="mt-3 text-[11px] text-ink-500">Each month stacks collected and outstanding invoice value. Hover over a bar to see the amounts.</p>
         </article>
 
         <article className="flex flex-col justify-between rounded-2xl border border-forest-800 bg-forest-900 p-5 sm:p-6 text-ivory-50 shadow-card">

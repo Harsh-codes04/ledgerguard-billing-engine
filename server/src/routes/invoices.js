@@ -5,6 +5,7 @@ import { acquirePaymentLock, RedisUnavailableError } from "../config/redis.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
 import { authorizeRoles } from "../middleware/rbacMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
+import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -68,6 +69,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     totalPaise,
     status: "draft",
   });
+  publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "created" });
   return res.status(201).json({ invoice });
 });
 
@@ -86,7 +88,10 @@ router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"),
       { $set: { status: "sent" } },
       { new: true, runValidators: true }
     );
-    if (invoice) return res.json({ invoice });
+    if (invoice) {
+      publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "sent" });
+      return res.json({ invoice });
+    }
 
     const existing = await Invoice.findOne({ _id: invoiceId, tenantId });
     if (!existing) return res.status(404).json({ message: "Invoice was not found in this workspace." });
@@ -189,6 +194,7 @@ router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"),
         invoice: outcome.invoice,
       });
     }
+    publishWorkspaceUpdate(tenantId, { resource: "payments", action: "recorded" });
     return res.json({
       invoice: outcome.invoice,
       payment: {

@@ -112,6 +112,18 @@ async function verifyIsolation() {
     leases.push(reusedLease);
     assert.equal(reusedLease.connection, alphaLease.connection);
 
+    const routingStartedAt = performance.now();
+    const parallelLeases = await Promise.all(Array.from({ length: 16 }, (_, index) => {
+      const tenant = index % 2 === 0 ? alpha : beta;
+      return getTenantConnection(tenant._id, tenant);
+    }));
+    leases.push(...parallelLeases);
+    const routingElapsedMs = performance.now() - routingStartedAt;
+    parallelLeases.forEach((lease, index) => {
+      const expectedConnection = index % 2 === 0 ? alphaLease.connection : betaLease.connection;
+      assert.equal(lease.connection, expectedConnection);
+    });
+
     await assert.rejects(
       () => getTenantConnection("invalid-tenant-id"),
       TenantConnectionError
@@ -120,6 +132,7 @@ async function verifyIsolation() {
     console.log("PASS: tenant database targets are distinct.");
     console.log("PASS: records are visible only in their own workspace database.");
     console.log("PASS: the manager reuses a tenant connection and rejects invalid tenant context.");
+    console.log(`PASS: 16 parallel tenant-routing requests reused the right pools (${routingElapsedMs.toFixed(1)} ms).`);
   } finally {
     for (const { lease, id } of customerIds) {
       await lease.models.Customer.deleteOne({ _id: id }).catch(() => {});

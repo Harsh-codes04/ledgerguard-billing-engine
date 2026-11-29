@@ -1,32 +1,39 @@
-# Project progress checklist
+# Project progress
 
-Based on the progress screen shared by the project owner:
+Updated to match the four-week assignment plan. The last deployment details below are based on the project owner's messages and have not been checked against the live services during this update.
 
-| Item | Latest status | Next action |
-| --- | --- | --- |
-| Select project | Complete | Already saved |
-| Connect GitHub repository and branch | Complete | Repository and branch are linked |
-| Commit on 10 different days | 1/10 | The tracker needs 9 more distinct commit days; commits need at least 50 changed characters |
-| Submit two weekly write-ups | Complete | Both Week 1 and Week 2 write-ups show submitted |
+## Week 1 — Provisioning, authentication, and layout
 
-The latest screenshot shows three valid Week 1 commits all on 14 Nov 2026, which count as one day, and no Week 2 commits yet. Do not backdate commits. Ask the mentor whether the evaluation window can be extended if the 10-day target cannot be reached during Weeks 1–2.
+- **Implemented:** MERN monorepo, workspace registration and login, RS256-signed JWT sessions, role checks, and a responsive React workspace dashboard.
+- **Implemented:** each workspace routes to its own MongoDB database and Mongoose connection by default. Dedicated cluster URIs can be assigned through backend environment settings.
+- **Limit:** the server does not provision new Atlas clusters automatically.
 
-## Deployment update
+## Week 2 — Idempotent payment ledger
 
-- React client deployed on Vercel.
-- Express API still needs its own Vercel project with root directory `server`.
-- After the API is deployed, set `VITE_API_URL` in the client Vercel project to the backend deployment origin and redeploy the client.
-- Workspace registration is not expected to work until the API and MongoDB are available.
+- **Implemented:** simulated invoice settlement uses a Redis lock, a MongoDB transaction, and unique ledger indexes. The payment ledger screen lists saved settlement events.
+- **Implemented:** billing mutations are restricted to OrgAdmin and BillingManager. Auditor remains read-only.
+- **Required to demo settlement:** configure `REDIS_URL`; use MongoDB Atlas or another MongoDB replica set with transaction support. This is a simulator, not a connection to a payment provider.
+- **Isolation review:** a verification script checks two disposable tenant databases, confirms that records stay separate, and now checks parallel connection reuse. It was not run against production data.
 
-## Current project work
+## Week 3 — Analytics and real-time updates
 
-- Required stack confirmed: MERN.
-- React/Express/MongoDB workspace foundation now includes customers, billing plans, monthly usage records, draft invoice generation, invoice line-item details, and draft → sent → paid status changes.
-- MongoDB connection and browser setup still need to be configured locally.
-- Cryptographic zero-knowledge proof is not implemented yet.
+- **Implemented:** MongoDB aggregation returns a six-period billing and usage summary; the React dashboard displays collection history with Chart.js.
+- **Implemented:** Socket.IO checks the HTTP-only RS256 session, places a client only in its authenticated tenant room, and sends data-free update notices after successful changes.
+- **Next check:** deploy the latest backend and client, then verify the Live indicator and dashboard refresh from a second browser session in the same workspace.
 
-## Repository setup
+## Week 4 — Cryptography and deployment
 
-Recommended repository: **`ledgerguard-billing-engine`**.
+- **Implemented:** the backend signs and validates RS256 JWT sessions; request IDs are attached to HTTP responses and backend logs.
+- **Still limited:** request JSON bodies are not individually signed. The Web Crypto vault remains a diagnostic demo, and customer and invoice data are not encrypted with it yet.
+- **Reported deployment:** the client is on Vercel, the API is on Render, and the owner last confirmed that MongoDB Atlas was connected. Recheck `/api/health` after deploying changes.
 
-The repository and branch are connected in the tracker. Keep `.env` files and database credentials out of the repository.
+## Remaining work
+
+- Add and verify `REDIS_URL` in the Render backend environment before demonstrating payment settlement.
+- Run the isolation script only with a disposable MongoDB test database.
+- The real payment gateway, automatic Atlas cluster provisioning, encrypted customer/invoice storage, and hash-chained audit log are not implemented in this release.
+- Keep MongoDB and Redis credentials in backend environment settings, never in Git or Vercel client variables.
+
+## Progress tracker
+
+The tracker screenshots shared earlier showed the project and repository linked and both weekly write-ups submitted. The daily-commit counter in those screenshots may be out of date; use the tracker itself for the current count. Do not backdate commits.

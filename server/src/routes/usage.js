@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { authMiddleware } from "../middleware/authMiddleware.js";
 import { authorizeRoles } from "../middleware/rbacMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
+import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -69,6 +70,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     period,
     quantity,
   });
+  publishWorkspaceUpdate(tenantId, { resource: "usage", action: "recorded" });
   return res.status(201).json({ usageRecord });
 });
 
@@ -93,6 +95,7 @@ router.delete("/:usageId", authorizeRoles("OrgAdmin", "BillingManager"), async (
   }
 
   await record.deleteOne();
+  publishWorkspaceUpdate(req.tenantId, { resource: "usage", action: "removed" });
   return res.json({ message: "Usage record removed." });
 });
 

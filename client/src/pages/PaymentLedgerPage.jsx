@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowDownLeft, Clock3, FileClock, RefreshCw, ShieldCheck } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
 import { formatMoney } from "../format.js";
 
 function formatDate(value) {
@@ -11,6 +12,7 @@ function formatDate(value) {
 }
 
 export default function PaymentLedgerPage() {
+  const { workspaceSocket, realtimeStatus } = useAuth();
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -31,6 +33,15 @@ export default function PaymentLedgerPage() {
     return () => controller.abort();
   }, [refreshKey]);
 
+  useEffect(() => {
+    if (!workspaceSocket) return undefined;
+    const refreshPayments = (event) => {
+      if (event.resource === "payments") setRefreshKey((key) => key + 1);
+    };
+    workspaceSocket.on("workspace:changed", refreshPayments);
+    return () => workspaceSocket.off("workspace:changed", refreshPayments);
+  }, [workspaceSocket]);
+
   const totalSettled = entries.reduce((sum, entry) => sum + (entry.amountPaise || 0), 0);
 
   return (
@@ -50,6 +61,7 @@ export default function PaymentLedgerPage() {
           onClick={() => setRefreshKey((key) => key + 1)}
           className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-ivory-300 bg-white px-4 py-2 text-xs font-semibold text-ink-700 shadow-card transition hover:bg-ivory-100"
         >
+          <span className={`h-2 w-2 rounded-full ${realtimeStatus === "connected" ? "bg-jade-500" : "bg-ink-400"}`} />
           <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Refresh
         </button>
       </section>

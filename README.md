@@ -53,6 +53,12 @@ LedgerGuard operates with a clear boundary between the **Central Control Plane**
 
 For local payment testing, run a Redis-compatible service and set `REDIS_URL` in `server/.env`. For Render, create a Redis/Key Value instance and add its private connection URL as the `REDIS_URL` environment variable on the backend service. Never put this URL in the React/Vercel environment.
 
+### Live updates and request tracing
+
+- The API starts a Socket.IO server alongside Express. A browser connection must present the same HTTP-only RS256 session cookie used by the REST API; the server checks the account and active workspace before joining the matching tenant room.
+- Billing changes publish small refresh events to that workspace room. The event does not include customer names, invoice totals, or other billing data; the React client reloads the data through its authenticated API calls.
+- The dashboard uses Chart.js for the six-period collection view. HTTP requests receive an `X-Request-ID`, and the backend includes it in logs and in unexpected-error responses.
+
 > [!NOTE]
 > **Atlas Cluster Provisioning Constraint**: Mongoose connects to MongoDB clusters, but does not provision new Atlas clusters by itself. Automatic provisioning of separate Atlas clusters on the fly requires MongoDB Atlas Administration API integration (Atlas Organization ID, Project ID, and Programmatic API Public/Private Keys), which are not stored or configured in this repository. Dedicated clusters can be mapped via server-side environment variables as described above.
 
@@ -136,4 +142,6 @@ npm run verify:isolation --workspace server -- --allow-write
 
 - The default tenant mode creates a separate database and Mongoose connection for each workspace on the configured MongoDB cluster. Dedicated Atlas clusters can be selected through server-only URI mappings, but this project does not provision new Atlas clusters automatically.
 - Payment processing is a simulated invoice status change, not a real gateway charge. It uses Redis locking and a MongoDB transaction to store a single payment event safely.
-- RS256 protects login sessions. It does not mean every HTTP request body is separately signed. The browser vault demo is not connected to customer or billing storage, so stored customer and invoice fields are not yet zero-knowledge encrypted.
+- RS256-signed JWTs authenticate REST and Socket.IO sessions. The API does not separately sign every JSON request body. The browser vault is still a diagnostic demo and is not connected to customer or billing storage, so those fields are not yet zero-knowledge encrypted.
+- Dedicated Atlas clusters can be selected by server-side mapping, but the app does not automatically create new clusters through the Atlas Administration API.
+- The payment simulator, realtime events, and analytics have been checked with a local production build and static code checks. A live payment run still needs `REDIS_URL` and an Atlas or replica-set database; the isolation check requires a disposable test database.

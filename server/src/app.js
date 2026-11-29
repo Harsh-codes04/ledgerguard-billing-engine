@@ -3,6 +3,7 @@ import cookieParser from "cookie-parser";
 import express from "express";
 import helmet from "helmet";
 import morgan from "morgan";
+import { randomUUID } from "node:crypto";
 import authRoutes from "./routes/authRoutes.js";
 import analyticsRoutes from "./routes/analytics.js";
 import customerRoutes from "./routes/customers.js";
@@ -13,14 +14,23 @@ import planRoutes from "./routes/plans.js";
 import usageRoutes from "./routes/usage.js";
 
 const app = express();
-const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+const clientOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 app.disable("x-powered-by");
 app.use(helmet());
-app.use(cors({ origin: clientUrl, credentials: true }));
+app.use(cors({ origin: clientOrigins, credentials: true }));
+app.use((req, res, next) => {
+  req.requestId = randomUUID();
+  res.setHeader("X-Request-ID", req.requestId);
+  next();
+});
+morgan.token("request-id", (req) => req.requestId);
+app.use(morgan(":request-id :method :url :status :response-time ms"));
 app.use(cookieParser());
 app.use(express.json({ limit: "20kb" }));
-app.use(morgan(process.env.NODE_ENV === "production" ? "combined" : "dev"));
 
 app.get("/favicon.ico", (_req, res) => res.status(204).end());
 
@@ -37,8 +47,8 @@ app.use((req, res) => {
   res.status(404).json({ message: `No route found for ${req.method} ${req.path}.` });
 });
 
-app.use((error, _req, res, _next) => {
-  console.error(error);
+app.use((error, req, res, _next) => {
+  console.error(`[${req.requestId || "no-request-id"}]`, error);
   if (error?.code === 11000) {
     return res.status(409).json({ message: "A record with these details is already in use." });
   }
@@ -48,6 +58,7 @@ app.use((error, _req, res, _next) => {
   const status = Number(error.status || error.statusCode) || 500;
   return res.status(status).json({
     message: status >= 500 ? "Something went wrong. Please try again." : error.message,
+    ...(status >= 500 ? { requestId: req.requestId } : {}),
   });
 });
 
