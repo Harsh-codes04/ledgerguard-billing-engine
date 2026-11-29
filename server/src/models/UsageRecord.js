@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const usageRecordSchema = new mongoose.Schema(
+export const usageRecordSchema = new mongoose.Schema(
   {
     tenantId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -35,4 +35,4 @@ usageRecordSchema.index(
   { unique: true }
 );
 
-export default mongoose.model("UsageRecord", usageRecordSchema);
+export default mongoose.models.UsageRecord || mongoose.model("UsageRecord", usageRecordSchema);

@@ -3,6 +3,7 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  BarChart3,
   Boxes,
   Check,
   CheckCircle2,
@@ -87,7 +88,10 @@ function StatusBadge({ status }) {
 
 export default function Overview() {
   const { user, tenant } = useAuth();
+  const now = new Date();
+  const dashboardPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [summary, setSummary] = useState({ customers: [], plans: [], invoices: [] });
+  const [analytics, setAnalytics] = useState({ history: [], currentMonthUsage: { units: 0, billedPaise: 0 } });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -99,13 +103,15 @@ export default function Overview() {
       apiRequest("/api/customers", { signal: controller.signal }),
       apiRequest("/api/plans", { signal: controller.signal }),
       apiRequest("/api/invoices", { signal: controller.signal }),
+      apiRequest(`/api/analytics/summary?period=${dashboardPeriod}`, { signal: controller.signal }),
     ])
-      .then(([customers, plans, invoices]) => {
+      .then(([customers, plans, invoices, analyticsSummary]) => {
         setSummary({
           customers: customers.customers || [],
           plans: plans.plans || [],
           invoices: invoices.invoices || [],
         });
+        setAnalytics(analyticsSummary);
         setError("");
       })
       .catch((requestError) => {
@@ -113,7 +119,7 @@ export default function Overview() {
       })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, [refreshKey]);
+  }, [refreshKey, dashboardPeriod]);
 
   const totals = useMemo(() => {
     const paid = summary.invoices.filter((invoice) => invoice.status === "paid");
@@ -260,6 +266,91 @@ export default function Overview() {
           tint="forest"
           badge={`${totals.collectionRate}% collected`}
         />
+      </section>
+
+      <section className="grid items-stretch gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(280px,0.55fr)]" aria-label="Six-month billing and usage history">
+        <article className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ivory-200 pb-4">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">Historical scope</p>
+              <h2 className="mt-1 font-display text-lg font-bold text-ink-950">Six-month billing activity</h2>
+            </div>
+            <span className="inline-flex items-center gap-2 rounded-full border border-ivory-300 bg-ivory-100 px-3 py-1 text-[11px] font-semibold text-ink-600">
+              <span className="h-2 w-2 rounded-full bg-jade-600" /> Collected
+              <span className="ml-1 h-2 w-2 rounded-full bg-champagne-500" /> Outstanding
+            </span>
+          </div>
+
+          {loading ? (
+            <div className="grid h-48 place-items-center text-sm text-ink-500">Loading billing history…</div>
+          ) : analytics.history?.length ? (
+            <div className="grid grid-cols-6 items-end gap-2 pt-5 sm:gap-4" role="img" aria-label="Monthly invoice totals divided into collected and outstanding amounts">
+              {analytics.history.map((row) => {
+                const total = Math.max(0, row.totalPaise || 0);
+                const paid = Math.min(total, Math.max(0, row.paidPaise || 0));
+                const month = new Date(`${row.period}-01T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" });
+                const height = total ? Math.max(5, (total / Math.max(...analytics.history.map((item) => item.totalPaise || 0), 1)) * 100) : 0;
+                return (
+                  <div key={row.period} className="flex min-w-0 flex-col items-center gap-2">
+                    <span className="text-[10px] font-semibold tabular-nums text-ink-500" title={`${formatMoney(total)} billed`}>
+                      {row.invoiceCount || 0}
+                    </span>
+                    <div className="flex h-36 w-full items-end justify-center rounded-t-xl bg-ivory-100/70 px-1">
+                      <div
+                        className="flex w-8 max-w-full flex-col-reverse overflow-hidden rounded-t-md bg-ivory-300 transition-all duration-500"
+                        style={{ height: `${height}%` }}
+                        title={`${row.period}: ${formatMoney(paid)} collected, ${formatMoney(Math.max(0, total - paid))} outstanding`}
+                      >
+                        {total > 0 && (
+                          <>
+                            <div className="bg-jade-600" style={{ height: `${(paid / total) * 100}%` }} />
+                            <div className="flex-1 bg-champagne-500" />
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-bold text-ink-600">{month}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid h-48 place-items-center text-sm text-ink-500">No billing history for this workspace yet.</div>
+          )}
+          <p className="mt-3 text-[11px] text-ink-500">Numbers above the bars show invoice count. Bar height reflects invoiced value.</p>
+        </article>
+
+        <article className="flex flex-col justify-between rounded-2xl border border-forest-800 bg-forest-900 p-5 sm:p-6 text-ivory-50 shadow-card">
+          <div>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-300 font-display">Usage this month</p>
+                <h2 className="mt-1 font-display text-lg font-bold text-white">Metered activity</h2>
+              </div>
+              <span className="grid h-10 w-10 place-items-center rounded-xl border border-forest-700 bg-forest-850 text-jade-300">
+                <BarChart3 size={18} />
+              </span>
+            </div>
+            <p className="mt-7 font-display text-3xl font-extrabold tracking-tight text-white">
+              {(analytics.currentMonthUsage?.units || 0).toLocaleString()}
+            </p>
+            <p className="mt-1 text-xs text-ink-300">units recorded in {analytics.period || "the current cycle"}</p>
+          </div>
+          <div className="mt-6 space-y-3 border-t border-forest-750 pt-4">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-ink-300">Usage value</span>
+              <span className="font-mono font-bold text-ivory-100">{formatMoney(analytics.currentMonthUsage?.billedPaise || 0)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-ink-300">Settlements recorded</span>
+              <span className="font-mono font-bold text-ivory-100">{(analytics.paymentCount || 0).toLocaleString()}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-ink-300">Active rate plans</span>
+              <span className="font-mono font-bold text-ivory-100">{analytics.activePlanCount ?? summary.plans.length}</span>
+            </div>
+          </div>
+        </article>
       </section>
 
       {/* Operational Deck: Recent Invoices + Getting Started Checklist */}

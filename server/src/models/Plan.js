@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const planSchema = new mongoose.Schema(
+export const planSchema = new mongoose.Schema(
   {
     tenantId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -23,4 +23,4 @@ const planSchema = new mongoose.Schema(
 
 planSchema.index({ tenantId: 1, name: 1 }, { unique: true });
 
-export default mongoose.model("Plan", planSchema);
+export default mongoose.models.Plan || mongoose.model("Plan", planSchema);

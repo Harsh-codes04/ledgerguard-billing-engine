@@ -1,13 +1,24 @@
 import { Router } from "express";
 import mongoose from "mongoose";
+import { getTenantConnectionPoolStats } from "../config/tenantConnectionManager.js";
 
 const router = Router();
 
 router.get("/", (_req, res) => {
+  const poolStats = getTenantConnectionPoolStats();
+  const controlDbConnected = mongoose.connection.readyState === 1;
   return res.json({
     status: "ok",
-    service: "LedgerGuard Zero-Knowledge Billing Engine",
-    dbConnected: mongoose.connection.readyState === 1,
+    service: "LedgerGuard Multi-Workspace Billing Engine",
+    dbConnected: controlDbConnected,
+    controlDbConnected,
+    redisConfigured: Boolean(process.env.REDIS_URL),
+    tenantConnectionPool: {
+      activeConnections: poolStats.activeConnections,
+      busyConnections: poolStats.busyConnections,
+      totalTracked: poolStats.totalTracked,
+      maximumConnections: poolStats.maximumConnections,
+    },
     timestamp: new Date().toISOString(),
   });
 });

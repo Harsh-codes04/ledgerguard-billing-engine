@@ -1,25 +1,29 @@
 import { Router } from "express";
+import { createHash, randomUUID } from "node:crypto";
 import mongoose from "mongoose";
-import Customer from "../models/Customer.js";
-import Invoice from "../models/Invoice.js";
-import UsageRecord from "../models/UsageRecord.js";
+import { acquirePaymentLock, RedisUnavailableError } from "../config/redis.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
+import { authorizeRoles } from "../middleware/rbacMiddleware.js";
+import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
 
 const router = Router();
 router.use(authMiddleware);
+router.use(tenantDbMiddleware);
 
 function validPeriod(period) {
   return typeof period === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
 }
 
 router.get("/", async (req, res) => {
+  const { Invoice } = req.models;
   const invoices = await Invoice.find({ tenantId: req.user.tenantId })
     .sort({ createdAt: -1 })
     .select("customerId customerNameSnapshot period lineItems totalPaise status createdAt");
   return res.json({ invoices });
 });
 
-router.post("/", async (req, res) => {
+router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Customer, UsageRecord, Invoice } = req.models;
   const { customerId, period } = req.body;
   if (!mongoose.isValidObjectId(customerId)) {
     return res.status(400).json({ message: "Choose a valid customer." });
@@ -67,26 +71,163 @@ router.post("/", async (req, res) => {
   return res.status(201).json({ invoice });
 });
 
-router.patch("/:invoiceId/status", async (req, res) => {
+router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Invoice, LedgerEntry } = req.models;
   const { invoiceId } = req.params;
   const nextStatus = String(req.body.status || "");
   if (!mongoose.isValidObjectId(invoiceId)) {
     return res.status(404).json({ message: "Invoice was not found in this workspace." });
   }
 
-  const invoice = await Invoice.findOne({ _id: invoiceId, tenantId: req.user.tenantId });
-  if (!invoice) {
-    return res.status(404).json({ message: "Invoice was not found in this workspace." });
+  const tenantId = req.tenantId;
+  if (nextStatus === "sent") {
+    const invoice = await Invoice.findOneAndUpdate(
+      { _id: invoiceId, tenantId, status: "draft" },
+      { $set: { status: "sent" } },
+      { new: true, runValidators: true }
+    );
+    if (invoice) return res.json({ invoice });
+
+    const existing = await Invoice.findOne({ _id: invoiceId, tenantId });
+    if (!existing) return res.status(404).json({ message: "Invoice was not found in this workspace." });
+    return res.status(409).json({ message: "Only draft invoices can be sent." });
   }
 
-  const allowedNextStatus = { draft: "sent", sent: "paid" }[invoice.status];
-  if (nextStatus !== allowedNextStatus) {
-    return res.status(409).json({ message: "Invoices must move from draft to sent, then from sent to paid." });
+  if (nextStatus !== "paid") {
+    return res.status(400).json({ message: "Choose a supported invoice status." });
   }
 
-  invoice.status = nextStatus;
-  await invoice.save();
-  return res.json({ invoice });
+  const requestKey = req.get("Idempotency-Key") || "";
+  if (!/^[A-Za-z0-9._:-]{16,128}$/.test(requestKey)) {
+    return res.status(400).json({ message: "A 16–128 character Idempotency-Key is required for payment requests." });
+  }
+
+  const idempotencyKeyHash = createHash("sha256").update(requestKey).digest("hex");
+  let releaseLock;
+  try {
+    releaseLock = await acquirePaymentLock(tenantId, invoiceId, randomUUID());
+  } catch (error) {
+    if (error instanceof RedisUnavailableError) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
+  if (!releaseLock) {
+    return res.status(409).json({ message: "This payment is already being processed. Retry shortly with the same request key." });
+  }
+
+  try {
+    const session = await req.tenantConnection.startSession();
+    let outcome;
+    try {
+      await session.withTransaction(async () => {
+        const existingRequest = await LedgerEntry.findOne({ tenantId, idempotencyKeyHash }).session(session);
+        if (existingRequest) {
+          if (String(existingRequest.invoiceId) !== invoiceId) {
+            const error = new Error("This request key was already used for another invoice.");
+            error.statusCode = 409;
+            throw error;
+          }
+          const invoice = await Invoice.findOne({ _id: invoiceId, tenantId }).session(session);
+          outcome = { type: "replay", invoice, ledgerEntry: existingRequest };
+          return;
+        }
+
+        const currentInvoice = await Invoice.findOne({ _id: invoiceId, tenantId }).session(session);
+        if (!currentInvoice) {
+          const error = new Error("Invoice was not found in this workspace.");
+          error.statusCode = 404;
+          throw error;
+        }
+
+        const existingPayment = await LedgerEntry.findOne({
+          tenantId,
+          invoiceId,
+          eventType: "PAYMENT_RECEIVED",
+        }).session(session);
+        if (existingPayment || currentInvoice.status === "paid") {
+          outcome = { type: "already-paid", invoice: currentInvoice };
+          return;
+        }
+        if (currentInvoice.status !== "sent") {
+          const error = new Error("Only sent invoices can be marked as paid.");
+          error.statusCode = 409;
+          throw error;
+        }
+
+        const invoice = await Invoice.findOneAndUpdate(
+          { _id: invoiceId, tenantId, status: "sent" },
+          { $set: { status: "paid" } },
+          { new: true, session, runValidators: true }
+        );
+        if (!invoice) {
+          const error = new Error("Invoice status changed during payment. Retry with the same request key.");
+          error.statusCode = 409;
+          throw error;
+        }
+
+        const [ledgerEntry] = await LedgerEntry.create([{
+          tenantId,
+          invoiceId,
+          eventType: "PAYMENT_RECEIVED",
+          idempotencyKeyHash,
+          amountPaise: invoice.totalPaise,
+        }], { session });
+        outcome = { type: "paid", invoice, ledgerEntry };
+      }, {
+        readPreference: "primary",
+        readConcern: { level: "snapshot" },
+        writeConcern: { w: "majority" },
+      });
+    } finally {
+      await session.endSession();
+    }
+
+    if (outcome?.type === "already-paid") {
+      return res.status(409).json({
+        message: "This invoice already has a recorded payment.",
+        invoice: outcome.invoice,
+      });
+    }
+    return res.json({
+      invoice: outcome.invoice,
+      payment: {
+        replayed: outcome.type === "replay",
+        ledgerEntryId: outcome.ledgerEntry._id,
+        amountPaise: outcome.ledgerEntry.amountPaise,
+      },
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      const [existingRequest, existingPayment] = await Promise.all([
+        LedgerEntry.findOne({ tenantId, idempotencyKeyHash }),
+        LedgerEntry.findOne({ tenantId, invoiceId, eventType: "PAYMENT_RECEIVED" }),
+      ]);
+      if (existingRequest && String(existingRequest.invoiceId) === invoiceId) {
+        const invoice = await Invoice.findOne({ _id: invoiceId, tenantId });
+        return res.json({
+          invoice,
+          payment: {
+            replayed: true,
+            ledgerEntryId: existingRequest._id,
+            amountPaise: existingRequest.amountPaise,
+          },
+        });
+      }
+      if (existingPayment) {
+        const invoice = await Invoice.findOne({ _id: invoiceId, tenantId });
+        return res.status(409).json({ message: "This invoice already has a recorded payment.", invoice });
+      }
+      if (existingRequest) return res.status(409).json({ message: "This request key was already used for another invoice." });
+    }
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
+    if (error.code === 20 || /transaction numbers are only allowed|replica set/i.test(error.message || "")) {
+      return res.status(503).json({ message: "Payment recording needs MongoDB transactions. Use an Atlas replica set or a local replica-set database." });
+    }
+    throw error;
+  } finally {
+    await releaseLock();
+  }
 });
 
 export default router;

@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const invoiceLineSchema = new mongoose.Schema(
+export const invoiceLineSchema = new mongoose.Schema(
   {
     planId: { type: mongoose.Schema.Types.ObjectId, ref: "Plan", required: true },
     description: { type: String, required: true },
@@ -12,7 +12,7 @@ const invoiceLineSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const invoiceSchema = new mongoose.Schema(
+export const invoiceSchema = new mongoose.Schema(
   {
     tenantId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -32,4 +32,4 @@ const invoiceSchema = new mongoose.Schema(
 
 invoiceSchema.index({ tenantId: 1, customerId: 1, period: 1 }, { unique: true });
 
-export default mongoose.model("Invoice", invoiceSchema);
+export default mongoose.models.Invoice || mongoose.model("Invoice", invoiceSchema);

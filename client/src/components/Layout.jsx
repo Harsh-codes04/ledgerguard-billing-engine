@@ -25,6 +25,7 @@ const navigation = [
   { label: "Customers", to: "/customers", icon: UsersRound },
   { label: "Plans & Metering", to: "/plans", icon: Boxes },
   { label: "Invoices", to: "/invoices", icon: ReceiptText },
+  { label: "Payment Ledger", to: "/payments", icon: FileClock },
   { label: "Webhooks", to: "/webhooks", icon: Webhook, soon: true },
   { label: "Audit Ledger", to: "/audit", icon: FileClock, soon: true },
 ];

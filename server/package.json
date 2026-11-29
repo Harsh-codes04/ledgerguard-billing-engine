@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "nodemon src/index.js",
     "start": "node src/index.js",
-    "keys:generate": "node scripts/generateJwtKeys.js"
+    "keys:generate": "node scripts/generateJwtKeys.js",
+    "migrate:legacy": "node scripts/migrateTenantData.js",
+    "verify:isolation": "node scripts/verifyTenantIsolation.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -17,7 +19,8 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.12.1",
-    "morgan": "^1.10.1"
+    "morgan": "^1.10.1",
+    "redis": "^6.4.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.10"

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -52,6 +52,11 @@ function csvCell(value) {
   return `"${safeText.replaceAll('"', '""')}"`;
 }
 
+function makeIdempotencyKey() {
+  const bytes = window.crypto.getRandomValues(new Uint8Array(24));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function InvoiceStatusPill({ status }) {
   if (status === "paid") {
     return (
@@ -87,6 +92,7 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const paymentRequestKeys = useRef(new Map());
   const [expandedInvoiceId, setExpandedInvoiceId] = useState("");
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceStatus, setInvoiceStatus] = useState("all");
@@ -224,10 +230,20 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
     setSuccess("");
     setBusy(true);
     try {
+      let requestKey;
+      if (nextStatus === "paid") {
+        requestKey = paymentRequestKeys.current.get(invoice._id);
+        if (!requestKey) {
+          requestKey = makeIdempotencyKey();
+          paymentRequestKeys.current.set(invoice._id, requestKey);
+        }
+      }
       const data = await apiRequest(`/api/invoices/${invoice._id}/status`, {
         method: "PATCH",
+        headers: requestKey ? { "Idempotency-Key": requestKey } : undefined,
         body: { status: nextStatus },
       });
+      if (nextStatus === "paid") paymentRequestKeys.current.delete(invoice._id);
       onInvoicesChanged(
         invoices.map((item) => (item._id === invoice._id ? data.invoice : item))
       );

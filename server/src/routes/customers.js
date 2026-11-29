@@ -1,22 +1,24 @@
 import { Router } from "express";
 import mongoose from "mongoose";
-import Customer from "../models/Customer.js";
-import Invoice from "../models/Invoice.js";
-import UsageRecord from "../models/UsageRecord.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
+import { authorizeRoles } from "../middleware/rbacMiddleware.js";
+import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
 
 const router = Router();
 
 router.use(authMiddleware);
+router.use(tenantDbMiddleware);
 
 router.get("/", async (req, res) => {
+  const { Customer } = req.models;
   const customers = await Customer.find({ tenantId: req.user.tenantId })
     .sort({ name: 1 })
     .select("name email createdAt");
   return res.json({ customers });
 });
 
-router.post("/", async (req, res) => {
+router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Customer } = req.models;
   const name = String(req.body.name || "").trim();
   const email = String(req.body.email || "").trim().toLowerCase();
 
@@ -35,7 +37,8 @@ router.post("/", async (req, res) => {
   return res.status(201).json({ customer });
 });
 
-router.delete("/:customerId", async (req, res) => {
+router.delete("/:customerId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Customer, UsageRecord, Invoice } = req.models;
   const customerId = req.params.customerId;
   if (!mongoose.isValidObjectId(customerId)) {
     return res.status(404).json({ message: "Customer was not found in this workspace." });

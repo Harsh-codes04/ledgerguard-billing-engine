@@ -1,18 +1,22 @@
 import { Router } from "express";
-import Plan from "../models/Plan.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
+import { authorizeRoles } from "../middleware/rbacMiddleware.js";
+import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
 
 const router = Router();
 router.use(authMiddleware);
+router.use(tenantDbMiddleware);
 
 router.get("/", async (req, res) => {
+  const { Plan } = req.models;
   const plans = await Plan.find({ tenantId: req.user.tenantId, active: true })
     .sort({ name: 1 })
     .select("name unitLabel unitPricePaise createdAt");
   return res.json({ plans });
 });
 
-router.post("/", async (req, res) => {
+router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Plan } = req.models;
   const name = String(req.body.name || "").trim();
   const unitLabel = String(req.body.unitLabel || "unit").trim();
   const unitPricePaise = Number(req.body.unitPricePaise);

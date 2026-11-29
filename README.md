@@ -1,58 +1,139 @@
 # LedgerGuard
 
-LedgerGuard is my MERN project for managing customers, usage, and invoices in separate workspaces.
+LedgerGuard is a multi-workspace billing engine for managing customers, metered usage, billing plans, and invoices with tenant-isolated database storage.
 
-## What works
+---
 
-- Create a workspace and sign in.
-- Add and search customers. A customer with billing history cannot be deleted.
-- Create per-unit billing plans and record monthly usage.
-- Generate draft invoices, mark them sent or paid, filter them, and export them as CSV.
-- Open the browser vault demo from the workspace header.
+## Architecture & Multi-Tenant Database Isolation
 
-## Run locally
+LedgerGuard operates with a clear boundary between the **Central Control Plane** and the **Tenant Data Plane**:
 
-Install Node.js 20 or newer and MongoDB. From the project folder, install the packages:
+### 1. Central Control Plane
+- **Models**: `Tenant`, `User`
+- **Database**: Central MongoDB database (`MONGO_URI`, e.g. `ledgerguard`).
+- **Function**: Handles organization registration, RS256 JWT authentication, workspace activation, and role-based access control (`OrgAdmin`, `BillingManager`, `Auditor`).
+- **Security**: The authenticated session extracts the verified `tenantId` from the cryptographically signed RS256 token. The backend **never** accepts a tenant ID or database URI from client query parameters, request bodies, or headers.
 
+### 2. Tenant Data Plane
+- **Models**: `Customer`, `Plan`, `UsageRecord`, `Invoice`, `LedgerEntry`
+- **Database**: Handled dynamically by the server-side `tenantConnectionManager` based strictly on `req.tenantId`.
+- **Isolation Modes**:
+  1. **Same-Cluster Isolated Database Mode (Default Demo Mode)**:
+     - Automatically routes each organization to its own isolated database: `ledgerguard_tenant_<tenantId>` on the configured MongoDB cluster.
+     - Each workspace has its own connection pool, isolated database namespace, and dedicated collection instances.
+     - Keeps MongoDB credentials completely out of browser code and out of plaintext tenant records.
+  2. **Dedicated Cluster Mode**:
+     - Route specific enterprise organizations to external dedicated MongoDB Atlas clusters via server-side environment configuration:
+       - `TENANT_CLUSTER_URI_MAP='{"<tenantId>": "mongodb+srv://user:pass@cluster.mongodb.net/tenant_db"}'`
+       - Or per-tenant environment variable: `TENANT_CLUSTER_URI_<TENANT_ID>=mongodb+srv://...`
+- **Failure Containment**: If a tenant database connection fails, the connection manager rejects the request with HTTP 503 and **never** falls back to the central database or another tenant's data.
+- **Graceful Shutdown**: All tenant connection pools and the central connection close cleanly when `SIGINT` or `SIGTERM` signals are received.
+
+### What Is and Isn't Isolated
+
+| Data / Component | Location | Isolation Level |
+| --- | --- | --- |
+| Customers | Tenant Database | Fully isolated in tenant database connection |
+| Billing Plans & Rates | Tenant Database | Fully isolated in tenant database connection |
+| Metered Usage Records | Tenant Database | Fully isolated in tenant database connection |
+| Invoices & Line Items | Tenant Database | Fully isolated in tenant database connection |
+| Tenant Organizations | Central Database | Shared control plane |
+| User Accounts & Passwords | Central Database | Shared control plane (scoped via `tenantId`) |
+| RS256 JWT Verification | Central Server | Cryptographically verified on server |
+| Payment ledger entries | Tenant Database | Unique per request key and invoice event |
+
+### Payment safety and analytics
+
+- Only workspace admins and billing managers can create or change billing records. Auditors can read them.
+- Marking a sent invoice as paid is a simulator action; it does not contact a payment provider.
+- Each simulated payment needs Redis and a MongoDB replica set (MongoDB Atlas supports transactions). Redis briefly locks that invoice, while a MongoDB transaction updates the invoice and writes one ledger entry together. A unique index prevents a second payment event for the same invoice.
+- The payment endpoint requires an `Idempotency-Key`. The client reuses the same key if it retries after a network error; the server stores only a SHA-256 hash of that key.
+- The dashboard shows invoice totals and collection history for six billing periods, plus metered usage for the selected month. All analytics queries run against the authenticated workspace database.
+- Redis is used only for payment processing. The rest of the app remains available when Redis is not configured; payment attempts then return a clear setup message.
+
+For local payment testing, run a Redis-compatible service and set `REDIS_URL` in `server/.env`. For Render, create a Redis/Key Value instance and add its private connection URL as the `REDIS_URL` environment variable on the backend service. Never put this URL in the React/Vercel environment.
+
+> [!NOTE]
+> **Atlas Cluster Provisioning Constraint**: Mongoose connects to MongoDB clusters, but does not provision new Atlas clusters by itself. Automatic provisioning of separate Atlas clusters on the fly requires MongoDB Atlas Administration API integration (Atlas Organization ID, Project ID, and Programmatic API Public/Private Keys), which are not stored or configured in this repository. Dedicated clusters can be mapped via server-side environment variables as described above.
+
+---
+
+## Migration Considerations for Existing Data
+
+Prior to this milestone, customer, plan, usage, and invoice records were stored in the central database with `tenantId` filtering.
+
+- **Preservation of Existing Records**: Existing records in your central database are **never** deleted, altered, or silently hidden.
+- **Automatic First-Connect Sync**: On the first successful connection to a tenant database, the server copies that tenant's legacy records from the central database using insert-only upserts. The copy is marked complete only after all collections have copied successfully; a failed or partial copy can be retried.
+- **Dedicated Migration CLI Utility**: You can inspect or explicitly run a migration of all legacy workspace data:
+  ```powershell
+  # Read-only report (the default):
+  npm run migrate:legacy --workspace server
+
+  # Copy missing records (central records remain intact):
+  npm run migrate:legacy --workspace server -- --execute
+  ```
+
+---
+
+## Local Development & Setup
+
+### Prerequisites
+- Node.js 20 or newer
+- MongoDB Atlas, or a local MongoDB replica set if testing invoice payments
+- Redis for the simulated payment flow
+
+### 1. Install Dependencies
 ```powershell
 npm install
 ```
 
-Copy the example environment files if you do not have local ones yet:
-
+### 2. Configure Environment Files
 ```powershell
 Copy-Item server/.env.example server/.env
 Copy-Item client/.env.example client/.env
 ```
 
-Set `MONGO_URI` in `server/.env`. Generate an RSA key pair from the project folder and copy the two printed values into `JWT_PRIVATE_KEY_BASE64` and `JWT_PUBLIC_KEY_BASE64` in `server/.env`:
-
+Set `MONGO_URI` in `server/.env`. The MongoDB user needs access to the central database and permission to read/write each workspace database created by the server. Add a working `REDIS_URL` to use the payment simulator. Generate your RSA key pair from the project root:
 ```powershell
 npm run keys:generate --workspace server
 ```
+Copy the printed `JWT_PRIVATE_KEY_BASE64` and `JWT_PUBLIC_KEY_BASE64` into `server/.env`.
 
-Keep the private key value on the server and out of GitHub. The client example uses `http://localhost:5000/api`; change it if your API uses a different port. Workspace registration uses MongoDB transactions, so use Atlas or a local replica set.
+For a Render deployment, keep `MONGO_URI`, `REDIS_URL`, and both JWT key values in the backend service's environment settings. Set `CLIENT_URL` to the deployed Vercel origin. The Vercel client only needs `VITE_API_URL` pointing to the Render API's `/api` base.
 
-If the API cannot read a JWT key during startup, replace both key values with the complete pair printed by the generator. Do not mix keys from separate runs. The server accepts the generated base64 values or PEM-formatted keys.
+### 3. Verify Tenant Isolation
+The verification command writes temporary workspaces and customer records, then removes them and the temporary tenant databases. Set `ISOLATION_TEST_MONGO_URI` in `server/.env` to a disposable test cluster first. The script refuses to run without that variable and an explicit write flag. Do not point it at production data.
+```powershell
+npm run verify:isolation --workspace server -- --allow-write
+```
 
-Open two terminals in the project folder. Run the API in one:
-
+### 4. Start the Application
+Run the API in one terminal:
 ```powershell
 npm run dev:server
 ```
 
-Run the website in the other:
-
+Run the React frontend in another:
 ```powershell
 npm run dev:client
 ```
+Open `http://localhost:5173` in your browser.
 
-Open the address printed by Vite, usually `http://localhost:5173`.
+---
 
-## Deploying
+## Building for Production
 
-The client and API are separate deployments. Set `VITE_API_URL` in Vercel to the API address ending in `/api`. In the API service, set `CLIENT_URL` to the Vercel site address, `MONGODB_URI` to the Atlas connection string, and both generated RSA key values. The private key stays in Render; the public key is used to verify tokens. Deploy again after changing environment settings. Existing sessions need to sign in again after switching to RS256.
+Build the client application:
+```powershell
+npm run build
+```
+Verify backend isolation:
+```powershell
+npm run verify:isolation --workspace server -- --allow-write
+```
 
-## Current limitation
+## Current Scope
 
-The vault is a browser demo. The encryption helpers are not connected to customer or billing requests yet, so those records are currently stored as regular database fields. Do not use real customer or payment information for now.
+- The default tenant mode creates a separate database and Mongoose connection for each workspace on the configured MongoDB cluster. Dedicated Atlas clusters can be selected through server-only URI mappings, but this project does not provision new Atlas clusters automatically.
+- Payment processing is a simulated invoice status change, not a real gateway charge. It uses Redis locking and a MongoDB transaction to store a single payment event safely.
+- RS256 protects login sessions. It does not mean every HTTP request body is separately signed. The browser vault demo is not connected to customer or billing storage, so stored customer and invoice fields are not yet zero-knowledge encrypted.

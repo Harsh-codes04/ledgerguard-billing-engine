@@ -9,6 +9,7 @@ import CustomersPage from "./pages/CustomersPage.jsx";
 import InvoicesPage from "./pages/InvoicesPage.jsx";
 import Login from "./pages/Login.jsx";
 import Overview from "./pages/Overview.jsx";
+import PaymentLedgerPage from "./pages/PaymentLedgerPage.jsx";
 import PlansPage from "./pages/PlansPage.jsx";
 import RegisterTenant from "./pages/RegisterTenant.jsx";
 
@@ -25,6 +26,7 @@ export default function App() {
               <Route path="customers" element={<CustomersPage />} />
               <Route path="plans" element={<PlansPage />} />
               <Route path="invoices" element={<InvoicesPage />} />
+              <Route path="payments" element={<PaymentLedgerPage />} />
               <Route path="*" element={<ComingSoon />} />
             </Route>
           </Routes>

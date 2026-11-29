@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const customerSchema = new mongoose.Schema(
+export const customerSchema = new mongoose.Schema(
   {
     tenantId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -14,4 +14,4 @@ const customerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-export default mongoose.model("Customer", customerSchema);
+export default mongoose.models.Customer || mongoose.model("Customer", customerSchema);

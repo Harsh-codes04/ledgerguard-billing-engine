@@ -1,19 +1,19 @@
 import { Router } from "express";
 import mongoose from "mongoose";
-import Customer from "../models/Customer.js";
-import Invoice from "../models/Invoice.js";
-import Plan from "../models/Plan.js";
-import UsageRecord from "../models/UsageRecord.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
+import { authorizeRoles } from "../middleware/rbacMiddleware.js";
+import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
 
 const router = Router();
 router.use(authMiddleware);
+router.use(tenantDbMiddleware);
 
 function validPeriod(period) {
   return typeof period === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
 }
 
 router.get("/", async (req, res) => {
+  const { UsageRecord } = req.models;
   const filter = { tenantId: req.user.tenantId };
   if (req.query.period) {
     if (!validPeriod(req.query.period)) {
@@ -26,7 +26,8 @@ router.get("/", async (req, res) => {
   return res.json({ usageRecords });
 });
 
-router.post("/", async (req, res) => {
+router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Customer, Plan, UsageRecord, Invoice } = req.models;
   const { customerId, planId, period } = req.body;
   const quantity = Number(req.body.quantity);
 
@@ -71,7 +72,8 @@ router.post("/", async (req, res) => {
   return res.status(201).json({ usageRecord });
 });
 
-router.delete("/:usageId", async (req, res) => {
+router.delete("/:usageId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { UsageRecord, Invoice } = req.models;
   if (!mongoose.isValidObjectId(req.params.usageId)) {
     return res.status(404).json({ message: "Usage record was not found in this workspace." });
   }
