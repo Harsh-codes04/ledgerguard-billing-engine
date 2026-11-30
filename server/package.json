@@ -8,7 +8,9 @@
     "start": "node src/index.js",
     "keys:generate": "node scripts/generateJwtKeys.js",
     "migrate:legacy": "node scripts/migrateTenantData.js",
-    "verify:isolation": "node scripts/verifyTenantIsolation.js"
+    "verify:isolation": "node scripts/verifyTenantIsolation.js",
+    "demo:seed": "node scripts/seedDemoData.js",
+    "demo:clean": "node scripts/cleanDemoData.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

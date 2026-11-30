@@ -17,6 +17,7 @@ export const planSchema = new mongoose.Schema(
       validate: { validator: Number.isSafeInteger, message: "Price must be a whole number of paise." },
     },
     active: { type: Boolean, default: true },
+    demoBatchId: { type: String, default: null, index: true },
   },
   { timestamps: true }
 );

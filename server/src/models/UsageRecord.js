@@ -26,6 +26,7 @@ export const usageRecordSchema = new mongoose.Schema(
       max: 100000000,
       validate: { validator: Number.isSafeInteger, message: "Quantity must be a whole number." },
     },
+    demoBatchId: { type: String, default: null, index: true },
   },
   { timestamps: true }
 );

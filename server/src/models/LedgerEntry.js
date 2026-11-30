@@ -30,6 +30,7 @@ export const ledgerEntrySchema = new mongoose.Schema(
       immutable: true,
     },
     recordedAt: { type: Date, required: true, default: Date.now, immutable: true },
+    demoBatchId: { type: String, default: null, immutable: true, index: true },
   },
   { versionKey: false }
 );

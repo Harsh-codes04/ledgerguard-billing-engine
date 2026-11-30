@@ -88,7 +88,8 @@ export function deriveTenantDatabaseUri(baseUri, tenantId) {
 
   const prefix = match[1];
   const centralDbName = decodeURIComponent(match[2] || "");
-  const dbName = `ledgerguard_tenant_${cleanId}`;
+  // Keep generated names below Atlas' 38-byte database-name limit.
+  const dbName = `ledgerguard_${cleanId}`;
   const params = new URLSearchParams((match[3] || "").replace(/^\?/, ""));
   if (!params.has("authSource")) {
     const isSrvUri = prefix.toLowerCase().startsWith("mongodb+srv://");
@@ -103,7 +104,7 @@ export function deriveTenantDatabaseUri(baseUri, tenantId) {
 }
 
 function parseDedicatedUri(uri, tenantId) {
-  return targetFromUri(uri, "dedicated-cluster", `ledgerguard_tenant_${tenantId}`, tenantId);
+  return targetFromUri(uri, "dedicated-cluster", `ledgerguard_${tenantId}`, tenantId);
 }
 
 /**
@@ -441,7 +442,14 @@ export async function getTenantConnection(tenantId, tenantDoc = null) {
     if (error instanceof TenantConnectionError) throw error;
     throw new TenantConnectionError(
       `Failed to establish the database connection for workspace ${strId}. No other workspace database was used.`,
-      { originalError: error.message, mode: target.mode, dbName: target.dbName }
+      {
+        originalError: error.message,
+        originalErrorCode: error.code,
+        originalErrorName: error.name,
+        originalErrorCodeName: error.codeName,
+        mode: target.mode,
+        dbName: target.dbName,
+      }
     );
   });
 

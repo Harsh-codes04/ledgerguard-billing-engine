@@ -8,7 +8,7 @@ router.get("/", (_req, res) => {
   const poolStats = getTenantConnectionPoolStats();
   const controlDbConnected = mongoose.connection.readyState === 1;
   return res.json({
-    status: "ok",
+    status: controlDbConnected ? "ok" : "degraded",
     service: "LedgerGuard Multi-Workspace Billing Engine",
     dbConnected: controlDbConnected,
     controlDbConnected,

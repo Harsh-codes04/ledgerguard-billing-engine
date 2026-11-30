@@ -19,7 +19,7 @@ LedgerGuard operates with a clear boundary between the **Central Control Plane**
 - **Database**: Handled dynamically by the server-side `tenantConnectionManager` based strictly on `req.tenantId`.
 - **Isolation Modes**:
   1. **Same-Cluster Isolated Database Mode (Default Demo Mode)**:
-     - Automatically routes each organization to its own isolated database: `ledgerguard_tenant_<tenantId>` on the configured MongoDB cluster.
+     - Automatically routes each organization to its own isolated database: `ledgerguard_<tenantId>` on the configured MongoDB cluster. The name stays under Atlas' database-name limit.
      - Each workspace has its own connection pool, isolated database namespace, and dedicated collection instances.
      - Keeps MongoDB credentials completely out of browser code and out of plaintext tenant records.
   2. **Dedicated Cluster Mode**:
@@ -78,6 +78,38 @@ Prior to this milestone, customer, plan, usage, and invoice records were stored 
   # Copy missing records (central records remain intact):
   npm run migrate:legacy --workspace server -- --execute
   ```
+
+## Preparing a Manager Demo
+
+The optional demo seeder creates three sample customers, three metered plans, three months of usage and invoices, and payment-ledger entries for paid invoices. The sample names end in “Demo” and every sample record is tagged `manager-demo-v1`.
+
+Run the seeder from the project folder after setting `MONGO_URI` in `server/.env`:
+
+```powershell
+# Add the demo records when this workspace has no billing data yet:
+npm run demo:seed --workspace server -- --workspace "Gift Shop"
+
+# Replace the workspace's billing records with the demo set:
+npm run demo:seed --workspace server -- --workspace "Gift Shop" --replace-existing --confirm-workspace "Gift Shop"
+```
+
+If Node reports `querySrv ECONNREFUSED` but the Atlas SRV lookup works in `nslookup`, set a resolver for the current PowerShell session and rerun the command:
+
+```powershell
+$env:LEDGERGUARD_DNS_SERVERS = "8.8.8.8"
+npm run demo:seed --workspace server -- --workspace "Gift Shop" --replace-existing --confirm-workspace "Gift Shop"
+Remove-Item Env:LEDGERGUARD_DNS_SERVERS -ErrorAction SilentlyContinue
+```
+
+The replacement command clears only that workspace's customers, plans, usage, invoices, and payment-ledger entries, then adds the sample set in one MongoDB transaction. It does not remove workspace users or settings. It requires the exact workspace name twice so an accidental run cannot clear another workspace. The connected MongoDB account needs write access to the tenant database and the cluster must support transactions. Local standalone MongoDB is not sufficient; use the same Atlas `MONGO_URI` configured in Render, including the central database name in its path (for example, `/ledgerguard`), in `server/.env` for this script.
+
+To remove only the inserted demo records later, leaving any subsequently added records alone:
+
+```powershell
+npm run demo:clean --workspace server -- --workspace "Gift Shop" --confirm-demo-batch manager-demo-v1
+```
+
+Both commands select the tenant database from the authenticated workspace record and never accept a database URI from the command line.
 
 ---
 
