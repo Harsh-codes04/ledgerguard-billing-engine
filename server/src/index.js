@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { createServer } from "node:http";
+import { setServers } from "node:dns";
 import mongoose from "mongoose";
 import { connectDB } from "./config/db.js";
 import { validateJwtKeyPair } from "./config/jwtKeys.js";
@@ -9,6 +10,12 @@ import { closeSocketServer, initializeSocketServer } from "./realtime/socketServ
 import app from "./app.js";
 
 const port = Number(process.env.PORT || 5000);
+const dnsServers = (process.env.LEDGERGUARD_DNS_SERVERS || "")
+  .split(",")
+  .map((server) => server.trim())
+  .filter(Boolean);
+
+if (dnsServers.length) setServers(dnsServers);
 
 validateJwtKeyPair();
 
