@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import mongoose from "mongoose";
+import { auditEventSchema } from "../models/AuditEvent.js";
 import { customerSchema } from "../models/Customer.js";
 import { invoiceSchema } from "../models/Invoice.js";
 import { ledgerEntrySchema } from "../models/LedgerEntry.js";
 import { planSchema } from "../models/Plan.js";
+import { subscriptionSchema } from "../models/Subscription.js";
 import { usageEventSchema } from "../models/UsageEvent.js";
 import { usageRecordSchema } from "../models/UsageRecord.js";
+import { webhookEndpointSchema } from "../models/WebhookEndpoint.js";
 
 const LEGACY_COPY_ID = "central-tenant-data-v1";
 const DEFAULT_MAX_TENANT_CONNECTIONS = 12;
@@ -173,12 +176,15 @@ export function sanitizeMongoUri(uri) {
 
 export function bindTenantModels(connection) {
   return {
+    AuditEvent: connection.models.AuditEvent || connection.model("AuditEvent", auditEventSchema),
     Customer: connection.models.Customer || connection.model("Customer", customerSchema),
     Plan: connection.models.Plan || connection.model("Plan", planSchema),
+    Subscription: connection.models.Subscription || connection.model("Subscription", subscriptionSchema),
     UsageEvent: connection.models.UsageEvent || connection.model("UsageEvent", usageEventSchema),
     UsageRecord: connection.models.UsageRecord || connection.model("UsageRecord", usageRecordSchema),
     Invoice: connection.models.Invoice || connection.model("Invoice", invoiceSchema),
     LedgerEntry: connection.models.LedgerEntry || connection.model("LedgerEntry", ledgerEntrySchema),
+    WebhookEndpoint: connection.models.WebhookEndpoint || connection.model("WebhookEndpoint", webhookEndpointSchema),
   };
 }
 

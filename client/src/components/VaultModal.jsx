@@ -172,10 +172,10 @@ export default function VaultModal({ open, onClose }) {
               <ShieldAlert size={16} className="text-champagne-700 shrink-0 mt-0.5" />
               <div>
                 <p className="font-bold text-champagne-950">
-                  Demo Status Notice
+                  Zero-Knowledge Client Encryption Scope
                 </p>
                 <p className="mt-1">
-                  This browser vault demonstrates local PBKDF2 (310,000 iterations), AES-GCM (256-bit), and HMAC-SHA256 signing. In this preview, organization billing records (customers, plans, usage, and invoices) are stored on the database server and are not yet encrypted end-to-end.
+                  This vault derives non-extractable PBKDF2 (310,000 iterations), AES-GCM-256, and HMAC-SHA256 keys in browser RAM. When unlocked, newly created customers and invoices encrypt sensitive names, emails, and notes client-side inside <span className="font-mono">encryptedEnvelope</span> before leaving your browser (plus SHA-256 amount commitments on invoices). Legacy or demo records created while locked remain plaintext.
                 </p>
               </div>
             </div>

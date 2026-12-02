@@ -2,8 +2,10 @@ import { Router } from "express";
 import {
   currentSession,
   inviteUser,
+  listTeamMembers,
   login,
   logout,
+  registerSigningKey,
   registerTenant,
 } from "../controllers/authController.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
@@ -15,6 +17,8 @@ router.post("/register-tenant", registerTenant);
 router.post("/login", login);
 router.post("/logout", logout);
 router.get("/me", authMiddleware, currentSession);
+router.post("/signing-key", authMiddleware, registerSigningKey);
+router.get("/team", authMiddleware, authorizeRoles("OrgAdmin"), listTeamMembers);
 router.post("/invite", authMiddleware, authorizeRoles("OrgAdmin"), inviteUser);
 
 export default router;

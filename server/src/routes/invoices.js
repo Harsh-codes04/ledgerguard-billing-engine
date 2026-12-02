@@ -3,12 +3,16 @@ import { createHash, randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { acquirePaymentLock, RedisUnavailableError } from "../config/redis.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
+import { verifyPayloadSignatureMiddleware } from "../middleware/payloadSignatureMiddleware.js";
 import { authorizeRoles } from "../middleware/rbacMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
 import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
+import { recordAuditEvent } from "../services/auditService.js";
+import { normalizeEncryptedEnvelope } from "./customers.js";
 
 const router = Router();
 router.use(authMiddleware);
+router.use(verifyPayloadSignatureMiddleware);
 router.use(tenantDbMiddleware);
 
 const DEFAULT_NET_DAYS = 15;
@@ -49,14 +53,16 @@ router.get("/", async (req, res) => {
   const { Invoice } = req.models;
   const invoices = await Invoice.find({ tenantId: req.user.tenantId })
     .sort({ createdAt: -1 })
-    .select("customerId customerNameSnapshot period lineItems totalPaise status sentAt dueDate createdAt");
+    .select("customerId customerNameSnapshot period lineItems totalPaise status sentAt dueDate encryptedEnvelope amountCommitment createdAt");
   return res.json({ invoices });
 });
 
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
-  const { Customer, UsageRecord, Invoice } = req.models;
+  const { Customer, UsageRecord, Invoice, AuditEvent } = req.models;
   const { customerId, period } = req.body;
   const parsedDueDate = parseDueDate(req.body.dueDate);
+  const envelope = normalizeEncryptedEnvelope(req.body.encryptedEnvelope);
+  const amountCommitment = String(req.body.amountCommitment || "").trim();
   if (!mongoose.isValidObjectId(customerId)) {
     return res.status(400).json({ message: "Choose a valid customer." });
   }
@@ -65,6 +71,12 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
   }
   if (parsedDueDate === "invalid") {
     return res.status(400).json({ message: "Enter a valid due date." });
+  }
+  if (envelope === "invalid") {
+    return res.status(400).json({ message: "Encrypted invoice envelope is malformed." });
+  }
+  if (amountCommitment && !/^[0-9a-f]{64}$/i.test(amountCommitment)) {
+    return res.status(400).json({ message: "Amount commitment must be a 64-character SHA-256 hex digest." });
   }
 
   const tenantId = req.user.tenantId;
@@ -97,19 +109,29 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
   const invoice = await Invoice.create({
     tenantId,
     customerId,
-    customerNameSnapshot: customer.name,
+    customerNameSnapshot: envelope ? "Encrypted Customer" : customer.name,
     period,
     lineItems,
     totalPaise,
     status: "draft",
     dueDate: parsedDueDate || defaultDueDate(),
+    encryptedEnvelope: envelope,
+    amountCommitment,
+  });
+  await recordAuditEvent({
+    AuditEvent,
+    req,
+    action: envelope ? "INVOICE_CREATED_ZK" : "INVOICE_CREATED",
+    resource: "invoices",
+    resourceId: invoice._id,
+    payload: { customerId, period, totalPaise, encrypted: Boolean(envelope), amountCommitment },
   });
   publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "created" });
   return res.status(201).json({ invoice });
 });
 
 router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
-  const { Invoice, LedgerEntry } = req.models;
+  const { Invoice, LedgerEntry, AuditEvent } = req.models;
   const { invoiceId } = req.params;
   const nextStatus = String(req.body.status || "");
   if (!mongoose.isValidObjectId(invoiceId)) {
@@ -140,6 +162,14 @@ router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"),
       { new: true, runValidators: true }
     );
     if (invoice) {
+      await recordAuditEvent({
+        AuditEvent,
+        req,
+        action: "INVOICE_SENT",
+        resource: "invoices",
+        resourceId: invoice._id,
+        payload: { invoiceId: invoice._id, status: "sent", dueDate: invoice.dueDate },
+      });
       publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "sent" });
       return res.json({ invoice });
     }
@@ -242,6 +272,19 @@ router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"),
         invoice: outcome.invoice,
       });
     }
+    await recordAuditEvent({
+      AuditEvent,
+      req,
+      action: outcome.type === "replay" ? "PAYMENT_REPLAYED" : "PAYMENT_RECORDED",
+      resource: "payments",
+      resourceId: outcome.ledgerEntry._id,
+      payload: {
+        invoiceId,
+        ledgerEntryId: outcome.ledgerEntry._id,
+        amountPaise: outcome.ledgerEntry.amountPaise,
+        replayed: outcome.type === "replay",
+      },
+    });
     publishWorkspaceUpdate(tenantId, { resource: "payments", action: "recorded" });
     return res.json({
       invoice: outcome.invoice,

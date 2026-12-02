@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Boxes, Calculator, Layers, TrendingUp } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
 import { formatMoney } from "../format.js";
 import PlansPanel from "../components/PlansPanel.jsx";
 
 export default function PlansPage() {
+  const { workspaceSocket } = useAuth();
   const [plans, setPlans] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -18,7 +21,16 @@ export default function PlansPage() {
       })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, []);
+  }, [refreshKey]);
+
+  useEffect(() => {
+    if (!workspaceSocket) return undefined;
+    const refreshPlans = (event) => {
+      if (event.resource === "plans") setRefreshKey((key) => key + 1);
+    };
+    workspaceSocket.on("workspace:changed", refreshPlans);
+    return () => workspaceSocket.off("workspace:changed", refreshPlans);
+  }, [workspaceSocket]);
 
   const stats = useMemo(() => {
     if (!plans.length) return { totalUnits: 0, avgPaise: 0 };

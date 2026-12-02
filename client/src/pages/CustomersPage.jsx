@@ -3,17 +3,24 @@ import {
   AlertCircle,
   Building2,
   Check,
+  LockKeyhole,
   Mail,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
   UsersRound,
   X,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
+import { useVault } from "../context/VaultContext.jsx";
 
 export default function CustomersPage() {
+  const { workspaceSocket } = useAuth();
+  const { isUnlocked, encrypt, decrypt, blindIndex } = useVault();
   const [customers, setCustomers] = useState([]);
+  const [decryptedById, setDecryptedById] = useState({});
   const [fields, setFields] = useState({ name: "", email: "" });
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState(null);
@@ -21,6 +28,7 @@ export default function CustomersPage() {
   const [saving, setSaving] = useState(false);
   const [customerToDelete, setCustomerToDelete] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -31,35 +39,115 @@ export default function CustomersPage() {
       })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, []);
+  }, [refreshKey]);
+
+  useEffect(() => {
+    if (!workspaceSocket) return undefined;
+    const refreshCustomers = (event) => {
+      if (event.resource === "customers") setRefreshKey((key) => key + 1);
+    };
+    workspaceSocket.on("workspace:changed", refreshCustomers);
+    return () => workspaceSocket.off("workspace:changed", refreshCustomers);
+  }, [workspaceSocket]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isUnlocked) {
+      setDecryptedById({});
+      return undefined;
+    }
+
+    const encryptedRows = customers.filter((item) => item.encryptedEnvelope?.ciphertextBase64);
+    if (!encryptedRows.length) return undefined;
+
+    Promise.all(
+      encryptedRows.map(async (item) => {
+        try {
+          const plain = await decrypt(
+            item.encryptedEnvelope.ciphertextBase64,
+            item.encryptedEnvelope.ivBase64
+          );
+          return [item._id, plain];
+        } catch {
+          return [item._id, { decryptError: true }];
+        }
+      })
+    ).then((entries) => {
+      if (active) setDecryptedById(Object.fromEntries(entries));
+    });
+
+    return () => { active = false; };
+  }, [customers, isUnlocked, decrypt]);
+
+  const resolvedCustomers = useMemo(() => {
+    return customers.map((customer) => {
+      const hasEnvelope = Boolean(customer.encryptedEnvelope?.ciphertextBase64);
+      const decrypted = decryptedById[customer._id];
+      const displayName = hasEnvelope
+        ? decrypted?.name || (decrypted?.decryptError ? "Encrypted Customer (Wrong Vault Passphrase)" : "Encrypted Customer (Unlock Vault to view)")
+        : customer.name;
+      const displayEmail = hasEnvelope ? (decrypted?.email || "") : (customer.email || "");
+      return {
+        ...customer,
+        hasEnvelope,
+        isDecrypted: Boolean(decrypted?.name),
+        displayName,
+        displayEmail,
+      };
+    });
+  }, [customers, decryptedById]);
 
   const filteredCustomers = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return customers;
-    return customers.filter(
+    if (!query) return resolvedCustomers;
+    return resolvedCustomers.filter(
       (customer) =>
-        `${customer.name} ${customer.email || ""}`.toLowerCase().includes(query)
+        `${customer.displayName} ${customer.displayEmail}`.toLowerCase().includes(query)
     );
-  }, [customers, search]);
+  }, [resolvedCustomers, search]);
 
   const customersWithEmailCount = useMemo(() => {
-    return customers.filter((c) => Boolean(c.email)).length;
-  }, [customers]);
+    return resolvedCustomers.filter((c) => Boolean(c.displayEmail)).length;
+  }, [resolvedCustomers]);
 
   async function addCustomer(event) {
     event.preventDefault();
     setNotice(null);
     setSaving(true);
     try {
+      const cleanName = fields.name.trim();
+      const cleanEmail = fields.email.trim().toLowerCase();
+      let payload = { name: cleanName, email: cleanEmail };
+
+      if (isUnlocked) {
+        const encrypted = await encrypt({ name: cleanName, email: cleanEmail });
+        const hmacIndex = await blindIndex(cleanEmail || cleanName);
+        payload = {
+          name: "Encrypted Customer",
+          email: "",
+          encryptedEnvelope: {
+            version: 1,
+            ciphertextBase64: encrypted.ciphertextBase64,
+            ivBase64: encrypted.ivBase64,
+            blindIndex: hmacIndex,
+          },
+        };
+      }
+
       const data = await apiRequest("/api/customers", {
         method: "POST",
-        body: { name: fields.name.trim(), email: fields.email.trim() },
+        body: payload,
       });
       setCustomers((current) =>
         [...current, data.customer].sort((a, b) => a.name.localeCompare(b.name))
       );
       setFields({ name: "", email: "" });
-      setNotice({ type: "success", text: `“${data.customer.name}” was successfully added to your workspace.` });
+      setNotice({
+        type: "success",
+        text: isUnlocked
+          ? `“${cleanName}” was encrypted in your browser and saved cleanly.`
+          : `“${data.customer.name}” was successfully added to your workspace.`,
+      });
     } catch (error) {
       setNotice({ type: "error", text: error.message });
     } finally {
@@ -151,8 +239,8 @@ export default function CustomersPage() {
             <div className="grid h-10 w-10 place-items-center rounded-xl bg-jade-50 border border-jade-200 text-jade-700">
               <Plus size={19} strokeWidth={2.2} />
             </div>
-            <span className="rounded-full bg-ivory-200 px-2 py-0.5 text-[10px] font-bold text-ink-500">
-              New Profile
+            <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${isUnlocked ? "bg-jade-50 text-jade-800 border border-jade-200" : "bg-ivory-200 text-ink-500"}`}>
+              {isUnlocked ? "ZK Encrypted Mode" : "Standard Mode"}
             </span>
           </div>
 
@@ -266,7 +354,7 @@ export default function CustomersPage() {
           ) : filteredCustomers.length > 0 ? (
             <div className="divide-y divide-ivory-200">
               {filteredCustomers.map((customer) => {
-                const initials = customer.name
+                const initials = customer.displayName
                   .split(/\s+/)
                   .slice(0, 2)
                   .map((p) => p[0])
@@ -283,14 +371,28 @@ export default function CustomersPage() {
                         {initials || "C"}
                       </span>
                       <div className="min-w-0">
-                        <p className="truncate font-semibold text-sm text-ink-950">
-                          {customer.name}
+                        <p className="flex items-center gap-2 truncate font-semibold text-sm text-ink-950">
+                          <span className="truncate">{customer.displayName}</span>
+                          {customer.hasEnvelope && (
+                            <span
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase ${
+                                customer.isDecrypted
+                                  ? "border-jade-300 bg-jade-50 text-jade-800"
+                                  : "border-champagne-300 bg-champagne-50 text-champagne-800"
+                              }`}
+                            >
+                              {customer.isDecrypted ? <ShieldCheck size={10} /> : <LockKeyhole size={10} />}
+                              {customer.isDecrypted ? "ZK Encrypted" : "Locked"}
+                            </span>
+                          )}
                         </p>
                         <p className="truncate text-xs text-ink-500 flex items-center gap-1.5 mt-0.5">
-                          {customer.email ? (
-                            <span>{customer.email}</span>
+                          {customer.displayEmail ? (
+                            <span>{customer.displayEmail}</span>
                           ) : (
-                            <span className="italic text-ink-400">No email registered</span>
+                            <span className="italic text-ink-400">
+                              {customer.hasEnvelope && !customer.isDecrypted ? "Encrypted email" : "No email registered"}
+                            </span>
                           )}
                           <span className="text-ivory-400">·</span>
                           <span className="font-mono text-[10px] text-ink-400">
@@ -354,7 +456,7 @@ export default function CustomersPage() {
               Remove Customer?
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-ink-600">
-              Are you sure you want to remove <span className="font-bold text-ink-900">{customerToDelete.name}</span> from this workspace?
+              Are you sure you want to remove <span className="font-bold text-ink-900">{customerToDelete.displayName || customerToDelete.name}</span> from this workspace?
               Existing invoices will retain historical snapshot data.
             </p>
             <div className="mt-5 flex justify-end gap-2.5">

@@ -1,11 +1,14 @@
 import { Router } from "express";
 import { authMiddleware } from "../middleware/authMiddleware.js";
+import { verifyPayloadSignatureMiddleware } from "../middleware/payloadSignatureMiddleware.js";
 import { authorizeRoles } from "../middleware/rbacMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
 import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
+import { recordAuditEvent } from "../services/auditService.js";
 
 const router = Router();
 router.use(authMiddleware);
+router.use(verifyPayloadSignatureMiddleware);
 router.use(tenantDbMiddleware);
 
 router.get("/", async (req, res) => {
@@ -17,7 +20,7 @@ router.get("/", async (req, res) => {
 });
 
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
-  const { Plan } = req.models;
+  const { Plan, AuditEvent } = req.models;
   const name = String(req.body.name || "").trim();
   const unitLabel = String(req.body.unitLabel || "unit").trim();
   const unitPricePaise = Number(req.body.unitPricePaise);
@@ -37,6 +40,14 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     name,
     unitLabel,
     unitPricePaise,
+  });
+  await recordAuditEvent({
+    AuditEvent,
+    req,
+    action: "PLAN_CREATED",
+    resource: "plans",
+    resourceId: plan._id,
+    payload: { name, unitLabel, unitPricePaise },
   });
   publishWorkspaceUpdate(req.tenantId, { resource: "plans", action: "created" });
   return res.status(201).json({ plan });

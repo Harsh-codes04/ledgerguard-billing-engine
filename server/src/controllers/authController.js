@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createPublicKey, randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { getJwtPrivateKey, JWT_AUDIENCE, JWT_ISSUER } from "../config/jwtKeys.js";
+import SigningKey from "../models/SigningKey.js";
 import Tenant from "../models/Tenant.js";
 import User from "../models/User.js";
 
@@ -209,4 +210,50 @@ export async function inviteUser(req, res) {
     role,
   });
   return res.status(201).json({ user: publicUser(user) });
+}
+
+export async function listTeamMembers(req, res) {
+  const members = await User.find({ tenantId: req.tenantId })
+    .sort({ createdAt: 1 })
+    .select("_id fullName email role createdAt");
+  return res.json({ members });
+}
+
+export async function registerSigningKey(req, res) {
+  const keyId = String(req.body.keyId || "").trim();
+  const publicKeySpkiBase64 = String(req.body.publicKeySpkiBase64 || "").trim();
+
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(keyId) || !publicKeySpkiBase64) {
+    return res.status(400).json({ message: "Provide a valid keyId and RSA public key." });
+  }
+
+  let publicKeyPem;
+  try {
+    const der = Buffer.from(publicKeySpkiBase64, "base64");
+    const parsedKey = createPublicKey({ key: der, format: "der", type: "spki" });
+    if (parsedKey.asymmetricKeyType !== "rsa") {
+      return res.status(400).json({ message: "Only RSA public keys are supported for payload verification." });
+    }
+    publicKeyPem = parsedKey.export({ format: "pem", type: "spki" });
+  } catch {
+    return res.status(400).json({ message: "RSA public key could not be parsed." });
+  }
+
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  await SigningKey.findOneAndUpdate(
+    { keyId },
+    {
+      $set: {
+        tenantId: req.tenantId,
+        userId: req.user.userId,
+        keyId,
+        publicKeyPem,
+        algorithm: "RSASSA-PKCS1-v1_5-SHA256",
+        expiresAt,
+      },
+    },
+    { upsert: true, new: true }
+  );
+
+  return res.status(201).json({ registered: true, keyId, expiresAt });
 }

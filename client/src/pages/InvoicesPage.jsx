@@ -7,7 +7,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 
 export default function InvoicesPage() {
   const { workspaceSocket } = useAuth();
-  const [data, setData] = useState({ customers: [], plans: [], invoices: [] });
+  const [data, setData] = useState({ customers: [], plans: [], invoices: [], subscriptions: [] });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -18,12 +18,14 @@ export default function InvoicesPage() {
       apiRequest("/api/customers", { signal: controller.signal }),
       apiRequest("/api/plans", { signal: controller.signal }),
       apiRequest("/api/invoices", { signal: controller.signal }),
+      apiRequest("/api/subscriptions", { signal: controller.signal }),
     ])
-      .then(([customers, plans, invoices]) => {
+      .then(([customers, plans, invoices, subscriptions]) => {
         setData({
           customers: customers.customers || [],
           plans: plans.plans || [],
           invoices: invoices.invoices || [],
+          subscriptions: subscriptions.subscriptions || [],
         });
       })
       .catch((requestError) => {
@@ -98,9 +100,13 @@ export default function InvoicesPage() {
           customers={data.customers}
           plans={data.plans}
           invoices={data.invoices}
+          subscriptions={data.subscriptions}
           refreshSignal={refreshKey}
           onInvoicesChanged={(invoices) =>
             setData((current) => ({ ...current, invoices }))
+          }
+          onSubscriptionsChanged={(subscriptions) =>
+            setData((current) => ({ ...current, subscriptions }))
           }
         />
       )}

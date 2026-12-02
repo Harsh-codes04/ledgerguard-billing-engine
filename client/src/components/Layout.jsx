@@ -16,6 +16,7 @@ import {
   X,
   Sparkles,
 } from "lucide-react";
+import TeamModal from "./TeamModal.jsx";
 import VaultModal from "./VaultModal.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useVault } from "../context/VaultContext.jsx";
@@ -26,13 +27,14 @@ const navigation = [
   { label: "Plans & Metering", to: "/plans", icon: Boxes },
   { label: "Invoices", to: "/invoices", icon: ReceiptText },
   { label: "Payment Ledger", to: "/payments", icon: FileClock },
-  { label: "Webhooks", to: "/webhooks", icon: Webhook, soon: true },
-  { label: "Audit Ledger", to: "/audit", icon: FileClock, soon: true },
+  { label: "Webhooks", to: "/webhooks", icon: Webhook },
+  { label: "Audit Ledger", to: "/audit", icon: ShieldCheck },
 ];
 
 export default function Layout() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
   const { user, tenant, logout } = useAuth();
   const { isUnlocked, lockVault } = useVault();
   const location = useLocation();
@@ -211,6 +213,17 @@ export default function Layout() {
 
           {/* Right Header Badges & Actions */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            {user?.role === "OrgAdmin" && (
+              <button
+                type="button"
+                onClick={() => setTeamModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-ivory-300 bg-white px-3 py-1.5 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition shadow-sm"
+                title="Manage Workspace Team & Roles"
+              >
+                <UsersRound size={14} className="text-jade-700" />
+                <span className="hidden sm:inline">Team</span>
+              </button>
+            )}
             {/* Vault Status Pill */}
             <button
               className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition shadow-sm ${
@@ -296,6 +309,9 @@ export default function Layout() {
 
       {/* Vault Diagnostic Modal */}
       <VaultModal open={vaultModalOpen} onClose={() => setVaultModalOpen(false)} />
+      {user?.role === "OrgAdmin" && (
+        <TeamModal open={teamModalOpen} onClose={() => setTeamModalOpen(false)} />
+      )}
     </div>
   );
 }

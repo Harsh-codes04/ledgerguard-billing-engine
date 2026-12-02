@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
-import { API_ORIGIN } from "../services/api.js";
-import { apiRequest } from "../services/api.js";
+import { clearPayloadSigningKey, ensurePayloadSigningKey } from "../crypto/payloadSigner.js";
+import { API_ORIGIN, apiRequest } from "../services/api.js";
 
 const AuthContext = createContext(null);
 
@@ -38,10 +38,17 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!user?.id) {
+      clearPayloadSigningKey();
       setWorkspaceSocket(null);
       setRealtimeStatus("offline");
       return undefined;
     }
+
+    ensurePayloadSigningKey((keyPayload) =>
+      apiRequest("/auth/signing-key", { method: "POST", body: keyPayload })
+    ).catch(() => {
+      // RSA payload signing falls back gracefully if Web Crypto is unavailable.
+    });
 
     const socket = io(API_ORIGIN, { withCredentials: true });
     setWorkspaceSocket(socket);
@@ -77,6 +84,7 @@ export function AuthProvider({ children }) {
     try {
       await apiRequest("/auth/logout", { method: "POST" });
     } finally {
+      clearPayloadSigningKey();
       setUser(null);
       setTenant(null);
     }

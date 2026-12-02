@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import test from "node:test";
+import mongoose from "mongoose";
+import {
+  buildCanonicalRequestString,
+  verifyRsaPayloadSignature,
+} from "../src/middleware/payloadSignatureMiddleware.js";
+import { normalizeEncryptedEnvelope } from "../src/routes/customers.js";
+import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
+import { recordAuditEvent, verifyAuditChain } from "../src/services/auditService.js";
+
+test("runRecurringSubscriptionCycle bills active subscriptions once per period and skips locked periods", async () => {
+  const tenantId = new mongoose.Types.ObjectId();
+  const customerId = new mongoose.Types.ObjectId();
+  const planId = new mongoose.Types.ObjectId();
+  const subId = new mongoose.Types.ObjectId();
+
+  const events = [];
+  const records = [];
+  const subscriptions = [
+    {
+      _id: subId,
+      tenantId,
+      customerId,
+      planId,
+      includedQuantity: 25,
+      status: "active",
+      startPeriod: "2026-10",
+      lastBilledPeriod: null,
+      async save() {
+        return this;
+      },
+    },
+  ];
+
+  const models = {
+    Customer: {
+      async findOne({ _id }) {
+        return String(_id) === String(customerId) ? { _id: customerId, tenantId, name: "Acme Demo" } : null;
+      },
+    },
+    Plan: {
+      async findOne({ _id }) {
+        return String(_id) === String(planId)
+          ? { _id: planId, tenantId, name: "API Plan", unitLabel: "1k calls", unitPricePaise: 5000, active: true }
+          : null;
+      },
+    },
+    Invoice: {
+      async exists() {
+        return false;
+      },
+    },
+    UsageEvent: {
+      async findOne({ eventId }) {
+        return events.find((e) => e.eventId === eventId) || null;
+      },
+      async create(doc) {
+        const created = { _id: new mongoose.Types.ObjectId(), ...doc };
+        events.push(created);
+        return created;
+      },
+      async deleteOne({ _id }) {
+        const idx = events.findIndex((e) => String(e._id) === String(_id));
+        if (idx >= 0) events.splice(idx, 1);
+      },
+    },
+    UsageRecord: {
+      async findOne({ customerId: cId, planId: pId, period }) {
+        return records.find((r) => String(r.customerId) === String(cId) && String(r.planId) === String(pId) && r.period === period) || null;
+      },
+      async findOneAndUpdate(filter, update) {
+        let existing = await this.findOne(filter);
+        if (!existing) {
+          existing = { _id: new mongoose.Types.ObjectId(), ...update.$setOnInsert, quantity: 0 };
+          records.push(existing);
+        }
+        existing.quantity += update.$inc.quantity;
+        return existing;
+      },
+    },
+    Subscription: {
+      find() {
+        return {
+          sort() {
+            return Promise.resolve(subscriptions);
+          },
+        };
+      },
+    },
+  };
+
+  const firstRun = await runRecurringSubscriptionCycle({
+    models,
+    tenantId: String(tenantId),
+    period: "2026-12",
+  });
+  assert.equal(firstRun.billedCount, 1);
+  assert.equal(records[0].quantity, 25);
+
+  const secondRun = await runRecurringSubscriptionCycle({
+    models,
+    tenantId: String(tenantId),
+    period: "2026-12",
+  });
+  assert.equal(secondRun.billedCount, 0);
+  assert.equal(secondRun.skippedCount, 1);
+  assert.equal(records[0].quantity, 25);
+});
+
+test("auditService builds a valid SHA-256 hash chain and detects tampering", async () => {
+  const storedEvents = [];
+  const AuditEvent = {
+    findOne({ tenantId }) {
+      return {
+        sort() {
+          return {
+            select() {
+              return {
+                lean() {
+                  const tenantRows = storedEvents
+                    .filter((e) => String(e.tenantId) === String(tenantId))
+                    .sort((a, b) => b.sequence - a.sequence);
+                  return Promise.resolve(tenantRows[0] || null);
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    async create(doc) {
+      storedEvents.push(doc);
+      return doc;
+    },
+  };
+
+  const req = {
+    tenantId: "675000000000000000000001",
+    requestId: "req-123",
+    payloadSignatureVerified: true,
+    user: { userId: "user-1", email: "admin@demo.test", role: "OrgAdmin" },
+  };
+
+  await recordAuditEvent({
+    AuditEvent,
+    req,
+    action: "CUSTOMER_CREATED_ZK",
+    resource: "customers",
+    resourceId: "cust-1",
+    payload: { encrypted: true },
+  });
+  await recordAuditEvent({
+    AuditEvent,
+    req,
+    action: "INVOICE_CREATED",
+    resource: "invoices",
+    resourceId: "inv-1",
+    payload: { totalPaise: 42000 },
+  });
+
+  const validResult = verifyAuditChain(storedEvents);
+  assert.equal(validResult.valid, true);
+  assert.equal(validResult.totalChecked, 2);
+
+  const tampered = structuredClone(storedEvents);
+  tampered[0].payloadHash = "0".repeat(64);
+  const invalidResult = verifyAuditChain(tampered);
+  assert.equal(invalidResult.valid, false);
+  assert.equal(invalidResult.brokenAtSequence, 1);
+});
+
+test("verifyRsaPayloadSignature verifies authentic RSA-SHA256 signatures and rejects tampering or expiry", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+
+  const now = 1_796_200_000_000;
+  const timestamp = String(now);
+  const nonce = "nonce_1234567890abcdef";
+  const rawBody = JSON.stringify({ name: "Encrypted Customer", encryptedEnvelope: { version: 1 } });
+  const canonical = buildCanonicalRequestString({
+    method: "POST",
+    path: "/api/customers",
+    timestamp,
+    nonce,
+    rawBody,
+  });
+  const signatureBase64 = sign("sha256", Buffer.from(canonical, "utf8"), privateKey).toString("base64");
+
+  const valid = verifyRsaPayloadSignature({
+    method: "POST",
+    path: "/api/customers",
+    timestamp,
+    nonce,
+    rawBody,
+    signatureBase64,
+    publicKeyPem: publicKey,
+    now,
+  });
+  assert.equal(valid.ok, true);
+
+  const tamperedBody = verifyRsaPayloadSignature({
+    method: "POST",
+    path: "/api/customers",
+    timestamp,
+    nonce,
+    rawBody: JSON.stringify({ name: "Tampered Name" }),
+    signatureBase64,
+    publicKeyPem: publicKey,
+    now,
+  });
+  assert.equal(tamperedBody.ok, false);
+
+  const expired = verifyRsaPayloadSignature({
+    method: "POST",
+    path: "/api/customers",
+    timestamp,
+    nonce,
+    rawBody,
+    signatureBase64,
+    publicKeyPem: publicKey,
+    now: now + 10 * 60 * 1000,
+  });
+  assert.equal(expired.ok, false);
+});
+
+test("normalizeEncryptedEnvelope accepts valid AES-GCM envelopes and rejects malformed inputs", () => {
+  assert.equal(normalizeEncryptedEnvelope(null), null);
+  assert.equal(normalizeEncryptedEnvelope({ ciphertextBase64: "" }), "invalid");
+  assert.deepEqual(
+    normalizeEncryptedEnvelope({
+      version: 1,
+      ciphertextBase64: "abc123==",
+      ivBase64: "iv123==",
+      blindIndex: "deadbeef",
+    }),
+    {
+      version: 1,
+      ciphertextBase64: "abc123==",
+      ivBase64: "iv123==",
+      blindIndex: "deadbeef",
+    }
+  );
+});

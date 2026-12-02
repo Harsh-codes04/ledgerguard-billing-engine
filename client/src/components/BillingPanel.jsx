@@ -9,20 +9,27 @@ import {
   ChevronRight,
   ChevronUp,
   Cloud,
+  CreditCard,
   Download,
   FileCheck2,
   Lock,
+  LockKeyhole,
+  Play,
   Plus,
   Receipt,
   ReceiptText,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Search,
   Send,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useVault } from "../context/VaultContext.jsx";
+import { computeCommitment } from "../crypto/zkVault.js";
 import { formatMoney } from "../format.js";
 
 function currentPeriod() {
@@ -60,10 +67,13 @@ function makeIdempotencyKey() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function makeHexNonce(bytesCount = 16) {
+  const bytes = window.crypto.getRandomValues(new Uint8Array(bytesCount));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function makeSimulatedEventId() {
-  const bytes = window.crypto.getRandomValues(new Uint8Array(6));
-  const suffix = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `cld_sim_${suffix}`;
+  return `cld_sim_${makeHexNonce(6)}`;
 }
 
 function defaultDueDateInput(days = 15) {
@@ -108,11 +118,21 @@ function InvoiceStatusPill({ status }) {
   );
 }
 
-export default function BillingPanel({ customers, plans, invoices, refreshSignal = 0, onInvoicesChanged }) {
+export default function BillingPanel({
+  customers,
+  plans,
+  invoices,
+  subscriptions = [],
+  refreshSignal = 0,
+  onInvoicesChanged,
+  onSubscriptionsChanged,
+}) {
+  const { isUnlocked, encrypt, decrypt, blindIndex } = useVault();
   const [period, setPeriod] = useState(currentPeriod);
   const [customerId, setCustomerId] = useState("");
   const [planId, setPlanId] = useState("");
   const [quantity, setQuantity] = useState("1");
+  const [subQuantity, setSubQuantity] = useState("1");
   const [usageMode, setUsageMode] = useState("simulator");
   const [meterSource, setMeterSource] = useState("cloudify-api-gateway");
   const [eventId, setEventId] = useState(makeSimulatedEventId);
@@ -120,6 +140,10 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
   const [dueDate, setDueDate] = useState(() => defaultDueDateInput(15));
   const [usageRecords, setUsageRecords] = useState([]);
   const [usageEvents, setUsageEvents] = useState([]);
+  const [decryptedCustomers, setDecryptedCustomers] = useState({});
+  const [decryptedInvoices, setDecryptedInvoices] = useState({});
+  const [checkoutInvoice, setCheckoutInvoice] = useState(null);
+  const [checkoutMethod, setCheckoutMethod] = useState("upi");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
@@ -164,9 +188,63 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
     };
   }, [period, refreshSignal]);
 
+  useEffect(() => {
+    let active = true;
+    if (!isUnlocked) {
+      setDecryptedCustomers({});
+      setDecryptedInvoices({});
+      return undefined;
+    }
+
+    const encryptedCust = customers.filter((c) => c.encryptedEnvelope?.ciphertextBase64);
+    if (encryptedCust.length) {
+      Promise.all(
+        encryptedCust.map(async (c) => {
+          try {
+            const plain = await decrypt(c.encryptedEnvelope.ciphertextBase64, c.encryptedEnvelope.ivBase64);
+            return [c._id, plain];
+          } catch {
+            return [c._id, null];
+          }
+        })
+      ).then((entries) => {
+        if (active) setDecryptedCustomers(Object.fromEntries(entries));
+      });
+    }
+
+    const encryptedInv = invoices.filter((inv) => inv.encryptedEnvelope?.ciphertextBase64);
+    if (encryptedInv.length) {
+      Promise.all(
+        encryptedInv.map(async (inv) => {
+          try {
+            const plain = await decrypt(inv.encryptedEnvelope.ciphertextBase64, inv.encryptedEnvelope.ivBase64);
+            return [inv._id, plain];
+          } catch {
+            return [inv._id, null];
+          }
+        })
+      ).then((entries) => {
+        if (active) setDecryptedInvoices(Object.fromEntries(entries));
+      });
+    }
+
+    return () => { active = false; };
+  }, [customers, invoices, isUnlocked, decrypt]);
+
+  const resolvedCustomers = useMemo(() => {
+    return customers.map((customer) => {
+      const hasEnvelope = Boolean(customer.encryptedEnvelope?.ciphertextBase64);
+      const plain = decryptedCustomers[customer._id];
+      return {
+        ...customer,
+        displayName: hasEnvelope ? (plain?.name || "Encrypted Customer (Locked)") : customer.name,
+      };
+    });
+  }, [customers, decryptedCustomers]);
+
   const selectedCustomer = useMemo(
-    () => customers.find((c) => c._id === customerId),
-    [customers, customerId]
+    () => resolvedCustomers.find((c) => c._id === customerId),
+    [resolvedCustomers, customerId]
   );
 
   const selectedPlan = useMemo(
@@ -179,19 +257,34 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
     [invoices, customerId, period]
   );
 
+  const resolvedInvoices = useMemo(() => {
+    return invoices.map((invoice) => {
+      const hasEnvelope = Boolean(invoice.encryptedEnvelope?.ciphertextBase64);
+      const plain = decryptedInvoices[invoice._id];
+      return {
+        ...invoice,
+        hasEnvelope,
+        isDecrypted: Boolean(plain?.customerName),
+        displayCustomerName: hasEnvelope
+          ? (plain?.customerName || "Encrypted Customer (Unlock Vault)")
+          : invoice.customerNameSnapshot,
+      };
+    });
+  }, [invoices, decryptedInvoices]);
+
   const filteredInvoices = useMemo(() => {
     const query = invoiceSearch.trim().toLowerCase();
-    return invoices.filter((invoice) => {
+    return resolvedInvoices.filter((invoice) => {
       const matchesSearch =
         !query ||
-        `${invoice.customerNameSnapshot} ${invoice.period} ${invoice._id}`
+        `${invoice.displayCustomerName} ${invoice.period} ${invoice._id}`
           .toLowerCase()
           .includes(query);
       const matchesStatus =
         invoiceStatus === "all" || invoice.status === invoiceStatus;
       return matchesSearch && matchesStatus;
     });
-  }, [invoices, invoiceSearch, invoiceStatus]);
+  }, [resolvedInvoices, invoiceSearch, invoiceStatus]);
 
   const monthTotalPaise = useMemo(() => {
     return usageRecords.reduce(
@@ -297,13 +390,110 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
     setSuccess("");
     setBusy(true);
     try {
+      let encryptedFields = {};
+      if (isUnlocked && selectedCustomer) {
+        const commitmentNonce = makeHexNonce(16);
+        const amountCommitment = await computeCommitment(selectedCustomerUninvoicedTotal, commitmentNonce);
+        const encryptedEnvelopePayload = await encrypt({
+          customerName: selectedCustomer.displayName,
+          period,
+          commitmentNonce,
+          totalPaise: selectedCustomerUninvoicedTotal,
+          lineCount: selectedCustomerUninvoicedRecords.length,
+        });
+        const hmacIndex = await blindIndex(selectedCustomer.displayName);
+        encryptedFields = {
+          amountCommitment,
+          encryptedEnvelope: {
+            version: 1,
+            ciphertextBase64: encryptedEnvelopePayload.ciphertextBase64,
+            ivBase64: encryptedEnvelopePayload.ivBase64,
+            blindIndex: hmacIndex,
+          },
+        };
+      }
       const data = await apiRequest("/api/invoices", {
         method: "POST",
-        body: { customerId, period, ...(dueDate ? { dueDate } : {}) },
+        body: { customerId, period, ...(dueDate ? { dueDate } : {}), ...encryptedFields },
       });
       onInvoicesChanged([data.invoice, ...invoices]);
-      setSuccess(`Draft invoice generated for ${data.invoice.customerNameSnapshot} (${period}) totaling ${formatMoney(data.invoice.totalPaise)}.`);
+      setSuccess(
+        isUnlocked
+          ? `Zero-knowledge draft invoice generated for ${selectedCustomer?.displayName || "customer"} (${period}) with AES-GCM envelope & SHA-256 commitment.`
+          : `Draft invoice generated for ${data.invoice.customerNameSnapshot} (${period}) totaling ${formatMoney(data.invoice.totalPaise)}.`
+      );
       setExpandedInvoiceId(data.invoice._id);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createSubscription(event) {
+    event.preventDefault();
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const data = await apiRequest("/api/subscriptions", {
+        method: "POST",
+        body: {
+          customerId,
+          planId,
+          includedQuantity: Number(subQuantity),
+          startPeriod: period,
+        },
+      });
+      onSubscriptionsChanged?.([data.subscription, ...subscriptions]);
+      setSuccess(`Active monthly subscription created for ${selectedCustomer?.displayName || data.subscription.customerNameSnapshot}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateSubscriptionStatus(subscription, status) {
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const data = await apiRequest(`/api/subscriptions/${subscription._id}/status`, {
+        method: "PATCH",
+        body: { status },
+      });
+      onSubscriptionsChanged?.(
+        subscriptions.map((item) => (item._id === subscription._id ? data.subscription : item))
+      );
+      setSuccess(`Subscription updated to ${status}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runRecurringCycle() {
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const summary = await apiRequest("/api/subscriptions/run-cycle", {
+        method: "POST",
+        body: { period },
+      });
+      const [usageData, eventsData, subsData] = await Promise.all([
+        apiRequest(`/api/usage?period=${encodeURIComponent(period)}`),
+        apiRequest(`/api/usage/events?period=${encodeURIComponent(period)}`),
+        apiRequest("/api/subscriptions"),
+      ]);
+      setUsageRecords(usageData.usageRecords || []);
+      setUsageEvents(eventsData.usageEvents || []);
+      onSubscriptionsChanged?.(subsData.subscriptions || []);
+      setSuccess(
+        `Recurring cycle ${period}: ${summary.billedCount} subscription(s) billed, ${summary.skippedCount} skipped (already billed or locked).`
+      );
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -334,7 +524,8 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
       onInvoicesChanged(
         invoices.map((item) => (item._id === invoice._id ? data.invoice : item))
       );
-      setSuccess(`Invoice for ${invoice.customerNameSnapshot} marked as ${nextStatus}.`);
+      setCheckoutInvoice((current) => (current?._id === invoice._id ? null : current));
+      setSuccess(`Invoice for ${invoice.displayCustomerName || invoice.customerNameSnapshot} marked as ${nextStatus}.`);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -589,9 +780,9 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
                 className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20 disabled:opacity-60"
               >
                 {!customers.length && <option value="">No customers found — add one first</option>}
-                {customers.map((c) => (
+                {resolvedCustomers.map((c) => (
                   <option key={c._id} value={c._id}>
-                    {c.name}
+                    {c.displayName}
                   </option>
                 ))}
               </select>
@@ -797,7 +988,7 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
               <div className="rounded-xl border border-ivory-200 bg-ivory-50 p-3 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
                 <div className="text-xs">
                   <p className="font-semibold text-ink-900">
-                    Selected Customer: {selectedCustomer.name}
+                    Selected Customer: {selectedCustomer.displayName}
                   </p>
                   <p className="text-ink-500 text-[11px]">
                     {selectedCustomerUninvoicedRecords.length} metered item{selectedCustomerUninvoicedRecords.length === 1 ? "" : "s"} logged ({formatMoney(selectedCustomerUninvoicedTotal)})
@@ -871,6 +1062,134 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
           </div>
         </section>
       </div>
+
+      {/* SECTION 1.5: Recurring Subscriptions & Cycle Runner */}
+      <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-ivory-200 pb-4">
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+              Recurring Billing Schedules
+            </p>
+            <h2 className="mt-0.5 font-display text-base font-bold text-ink-950">
+              Customer Plan Subscriptions
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={runRecurringCycle}
+            disabled={busy || !subscriptions.some((s) => s.status === "active")}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-jade-300 bg-jade-50 hover:bg-jade-100 px-3.5 py-2 text-xs font-bold text-jade-900 transition disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Play size={13} />
+            Run Monthly Cycle ({period})
+          </button>
+        </div>
+
+        <form onSubmit={createSubscription} className="grid gap-3 rounded-xl border border-ivory-200 bg-ivory-50 p-3.5 sm:grid-cols-4">
+          <select
+            value={customerId}
+            onChange={(e) => setCustomerId(e.target.value)}
+            disabled={!customers.length}
+            aria-label="Subscription customer"
+            className="rounded-xl border border-ivory-300 bg-white px-3 py-2 text-xs outline-none focus:border-jade-600"
+          >
+            {resolvedCustomers.map((c) => (
+              <option key={c._id} value={c._id}>{c.displayName}</option>
+            ))}
+          </select>
+          <select
+            value={planId}
+            onChange={(e) => setPlanId(e.target.value)}
+            disabled={!plans.length}
+            aria-label="Subscription plan"
+            className="rounded-xl border border-ivory-300 bg-white px-3 py-2 text-xs outline-none focus:border-jade-600"
+          >
+            {plans.map((p) => (
+              <option key={p._id} value={p._id}>{p.name} ({formatMoney(p.unitPricePaise)})</option>
+            ))}
+          </select>
+          <input
+            type="number"
+            min="1"
+            step="1"
+            value={subQuantity}
+            onChange={(e) => setSubQuantity(e.target.value)}
+            aria-label="Included monthly units"
+            placeholder="Monthly units"
+            className="rounded-xl border border-ivory-300 bg-white px-3 py-2 text-xs font-mono outline-none focus:border-jade-600"
+          />
+          <button
+            type="submit"
+            disabled={busy || !customers.length || !plans.length}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest-900 hover:bg-forest-850 px-3 py-2 text-xs font-bold text-ivory-100 transition disabled:opacity-50"
+          >
+            <Repeat size={13} /> Add Subscription
+          </button>
+        </form>
+
+        {subscriptions.length > 0 ? (
+          <div className="divide-y divide-ivory-200">
+            {subscriptions.map((sub) => {
+              const resolvedSubCustomer = resolvedCustomers.find((c) => c._id === sub.customerId)?.displayName || sub.customerNameSnapshot;
+              return (
+                <div key={sub._id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                  <div>
+                    <p className="font-semibold text-ink-950">
+                      {resolvedSubCustomer} <span className="font-normal text-ink-500">· {sub.planNameSnapshot}</span>
+                    </p>
+                    <p className="text-[11px] text-ink-500 font-mono">
+                      {sub.includedQuantity} {sub.unitLabelSnapshot}/mo · Start {sub.startPeriod}
+                      {sub.lastBilledPeriod ? ` · Last billed ${sub.lastBilledPeriod}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                      sub.status === "active"
+                        ? "border-jade-300 bg-jade-50 text-jade-800"
+                        : sub.status === "paused"
+                        ? "border-champagne-300 bg-champagne-50 text-champagne-800"
+                        : "border-ivory-400 bg-ivory-200 text-ink-600"
+                    }`}>
+                      {sub.status}
+                    </span>
+                    {sub.status === "active" && (
+                      <button
+                        type="button"
+                        onClick={() => updateSubscriptionStatus(sub, "paused")}
+                        className="rounded-lg border border-ivory-300 px-2 py-1 text-[11px] font-semibold text-ink-700 hover:bg-ivory-200"
+                      >
+                        Pause
+                      </button>
+                    )}
+                    {sub.status === "paused" && (
+                      <button
+                        type="button"
+                        onClick={() => updateSubscriptionStatus(sub, "active")}
+                        className="rounded-lg border border-jade-300 bg-jade-50 px-2 py-1 text-[11px] font-semibold text-jade-800 hover:bg-jade-100"
+                      >
+                        Resume
+                      </button>
+                    )}
+                    {sub.status !== "cancelled" && (
+                      <button
+                        type="button"
+                        onClick={() => updateSubscriptionStatus(sub, "cancelled")}
+                        className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-ink-500">
+            No recurring subscriptions yet. Attach a plan to a customer above to automate monthly usage billing.
+          </p>
+        )}
+      </section>
 
       {/* SECTION 2: Invoices Directory & Reconciliation Console */}
       <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card space-y-5">
@@ -956,8 +1275,20 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
                         <ReceiptText size={18} />
                       </span>
                       <div className="min-w-0">
-                        <p className="font-semibold text-sm text-ink-950 truncate">
-                          {invoice.customerNameSnapshot}
+                        <p className="flex items-center gap-2 font-semibold text-sm text-ink-950 truncate">
+                          <span className="truncate">{invoice.displayCustomerName}</span>
+                          {invoice.hasEnvelope && (
+                            <span
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase ${
+                                invoice.isDecrypted
+                                  ? "border-jade-300 bg-jade-50 text-jade-800"
+                                  : "border-champagne-300 bg-champagne-50 text-champagne-800"
+                              }`}
+                            >
+                              {invoice.isDecrypted ? <ShieldCheck size={10} /> : <LockKeyhole size={10} />}
+                              {invoice.isDecrypted ? "ZK" : "Locked"}
+                            </span>
+                          )}
                         </p>
                         <p className="text-xs text-ink-500 flex flex-wrap items-center gap-2 mt-0.5">
                           <span className="font-mono text-ink-700 font-medium">
@@ -1007,6 +1338,17 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
                       </button>
 
                       {/* Advance status action button */}
+                      {invoice.status === "sent" && (
+                        <button
+                          type="button"
+                          onClick={() => setCheckoutInvoice(invoice)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-jade-300 bg-jade-50 hover:bg-jade-100 px-3 py-1.5 text-xs font-bold text-jade-900 transition disabled:opacity-60"
+                        >
+                          <CreditCard size={12} />
+                          <span>Checkout Sim</span>
+                        </button>
+                      )}
                       {invoice.status !== "paid" && (
                         <button
                           type="button"
@@ -1069,6 +1411,11 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
                           {formatMoney(invoice.totalPaise)}
                         </span>
                       </div>
+                      {invoice.amountCommitment && (
+                        <p className="font-mono text-[10px] text-ink-500 break-all">
+                          SHA-256 Commitment: {invoice.amountCommitment}
+                        </p>
+                      )}
                     </div>
                   )}
                 </article>
@@ -1093,6 +1440,92 @@ export default function BillingPanel({ customers, plans, invoices, refreshSignal
           </div>
         )}
       </section>
+
+      {checkoutInvoice && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+          <button
+            type="button"
+            onClick={() => setCheckoutInvoice(null)}
+            aria-label="Close checkout simulator"
+            className="fixed inset-0 bg-forest-950/70 backdrop-blur-sm"
+          />
+          <section className="relative w-full max-w-md overflow-hidden rounded-3xl border border-ivory-300 bg-white shadow-modal">
+            <div className="flex items-center justify-between border-b border-ivory-200 bg-forest-900 px-6 py-4 text-ivory-50">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-champagne-300">
+                  Razorpay Sandbox Simulator
+                </p>
+                <h3 className="font-display text-base font-extrabold">
+                  Customer Checkout Preview
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutInvoice(null)}
+                className="rounded-lg p-1.5 text-ink-300 hover:bg-forest-800"
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="space-y-4 p-6 text-xs">
+              <div className="rounded-xl border border-champagne-300 bg-champagne-50 p-3 text-champagne-900">
+                <span className="font-bold">Simulator Only:</span> No real Razorpay API or card charge runs here. Submitting executes the idempotent payment settlement flow (<span className="font-mono">Idempotency-Key</span> + Redis lock + MongoDB transaction when <span className="font-mono">REDIS_URL</span> is configured).
+              </div>
+              <div className="space-y-1.5 rounded-xl border border-ivory-200 bg-ivory-50 p-3.5">
+                <div className="flex justify-between">
+                  <span className="text-ink-500">Customer</span>
+                  <span className="font-semibold text-ink-950">{checkoutInvoice.displayCustomerName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-ink-500">Billing Period</span>
+                  <span className="font-mono text-ink-900">{checkoutInvoice.period}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-ink-500">Due Date</span>
+                  <span className="text-ink-900">{formatDateLabel(checkoutInvoice.dueDate)}</span>
+                </div>
+                <div className="flex justify-between border-t border-ivory-200 pt-2 text-sm font-bold text-ink-950">
+                  <span>Payable Total</span>
+                  <span className="font-mono text-jade-800">{formatMoney(checkoutInvoice.totalPaise)}</span>
+                </div>
+              </div>
+              <div>
+                <p className="mb-1.5 font-semibold uppercase tracking-wider text-ink-600">Simulated Payment Method</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    ["upi", "UPI"],
+                    ["card", "Card"],
+                    ["netbanking", "NetBanking"],
+                  ].map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setCheckoutMethod(id)}
+                      className={`rounded-xl border py-2 font-semibold transition ${
+                        checkoutMethod === id
+                          ? "border-jade-600 bg-jade-50 text-jade-900"
+                          : "border-ivory-300 bg-white text-ink-700 hover:bg-ivory-100"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => advanceInvoice(checkoutInvoice)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-jade-600 hover:bg-jade-500 px-4 py-2.5 text-xs font-bold text-white transition disabled:opacity-60"
+              >
+                <CreditCard size={14} />
+                {busy ? "Processing Simulated Payment…" : `Simulate ${checkoutMethod.toUpperCase()} Payment (${formatMoney(checkoutInvoice.totalPaise)})`}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   );
 }

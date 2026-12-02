@@ -1,12 +1,15 @@
 import { Router } from "express";
 import mongoose from "mongoose";
 import { authMiddleware } from "../middleware/authMiddleware.js";
+import { verifyPayloadSignatureMiddleware } from "../middleware/payloadSignatureMiddleware.js";
 import { authorizeRoles } from "../middleware/rbacMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
 import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
+import { recordAuditEvent } from "../services/auditService.js";
 
 const router = Router();
 router.use(authMiddleware);
+router.use(verifyPayloadSignatureMiddleware);
 router.use(tenantDbMiddleware);
 
 const VALID_SOURCES = new Set(["cloudify-storage", "cloudify-api-gateway", "manual"]);
@@ -192,10 +195,24 @@ router.get("/events", async (req, res) => {
 });
 
 router.post("/ingest", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { AuditEvent } = req.models;
   const tenantId = req.user.tenantId;
   try {
     const result = await ingestUsageEvent({ models: req.models, tenantId, body: req.body });
     if (!result.replayed) {
+      await recordAuditEvent({
+        AuditEvent,
+        req,
+        action: "USAGE_INGESTED",
+        resource: "usage",
+        resourceId: result.usageEvent?._id,
+        payload: {
+          eventId: result.usageEvent?.eventId,
+          source: result.usageEvent?.source,
+          period: result.usageEvent?.period,
+          quantity: result.usageEvent?.quantity,
+        },
+      });
       publishWorkspaceUpdate(tenantId, { resource: "usage", action: "ingested" });
     }
     return res.status(result.replayed ? 200 : 201).json(result);
@@ -208,7 +225,7 @@ router.post("/ingest", authorizeRoles("OrgAdmin", "BillingManager"), async (req,
 });
 
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
-  const { Customer, Plan, UsageRecord, Invoice } = req.models;
+  const { Customer, Plan, UsageRecord, Invoice, AuditEvent } = req.models;
   const { customerId, planId, period } = req.body;
   const quantity = Number(req.body.quantity);
 
@@ -250,12 +267,20 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     period,
     quantity,
   });
+  await recordAuditEvent({
+    AuditEvent,
+    req,
+    action: "USAGE_RECORDED",
+    resource: "usage",
+    resourceId: usageRecord._id,
+    payload: { customerId, planId, period, quantity },
+  });
   publishWorkspaceUpdate(tenantId, { resource: "usage", action: "recorded" });
   return res.status(201).json({ usageRecord });
 });
 
 router.delete("/:usageId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
-  const { UsageRecord, Invoice } = req.models;
+  const { UsageRecord, Invoice, AuditEvent } = req.models;
   if (!mongoose.isValidObjectId(req.params.usageId)) {
     return res.status(404).json({ message: "Usage record was not found in this workspace." });
   }
@@ -275,6 +300,14 @@ router.delete("/:usageId", authorizeRoles("OrgAdmin", "BillingManager"), async (
   }
 
   await record.deleteOne();
+  await recordAuditEvent({
+    AuditEvent,
+    req,
+    action: "USAGE_REMOVED",
+    resource: "usage",
+    resourceId: req.params.usageId,
+    payload: { usageId: req.params.usageId, period: record.period },
+  });
   publishWorkspaceUpdate(req.tenantId, { resource: "usage", action: "removed" });
   return res.json({ message: "Usage record removed." });
 });

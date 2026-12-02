@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { encryptedEnvelopeSchema } from "./Customer.js";
 
 export const invoiceLineSchema = new mongoose.Schema(
   {
@@ -28,6 +29,8 @@ export const invoiceSchema = new mongoose.Schema(
     status: { type: String, enum: ["draft", "sent", "paid"], default: "draft" },
     sentAt: { type: Date, default: null },
     dueDate: { type: Date, default: null },
+    encryptedEnvelope: { type: encryptedEnvelopeSchema, default: null },
+    amountCommitment: { type: String, default: "", maxlength: 128 },
     demoBatchId: { type: String, default: null, index: true },
   },
   { timestamps: true }
