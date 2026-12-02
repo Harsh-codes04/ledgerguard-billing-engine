@@ -9,8 +9,156 @@ const router = Router();
 router.use(authMiddleware);
 router.use(tenantDbMiddleware);
 
+const VALID_SOURCES = new Set(["cloudify-storage", "cloudify-api-gateway", "manual"]);
+const MAX_USAGE_QUANTITY = 100_000_000;
+
 function validPeriod(period) {
   return typeof period === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
+}
+
+function validEventId(eventId) {
+  return typeof eventId === "string" && /^[A-Za-z0-9._:-]{8,128}$/.test(eventId);
+}
+
+export async function ingestUsageEvent({ models, tenantId, body }) {
+  const { Customer, Plan, UsageEvent, UsageRecord, Invoice } = models;
+  const eventId = String(body.eventId || "").trim();
+  const source = String(body.source || "cloudify-api-gateway").trim();
+  const { customerId, planId, period } = body;
+  const quantity = Number(body.quantity);
+  const simulated = Boolean(body.simulated);
+
+  if (!validEventId(eventId)) {
+    const error = new Error("Provide an 8–128 character eventId using letters, digits, ., _, :, or -.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!VALID_SOURCES.has(source)) {
+    const error = new Error("Choose a supported metering source.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!mongoose.isValidObjectId(customerId) || !mongoose.isValidObjectId(planId)) {
+    const error = new Error("Choose a valid customer and plan.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!validPeriod(period)) {
+    const error = new Error("Choose a billing month in YYYY-MM format.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_USAGE_QUANTITY) {
+    const error = new Error("Quantity must be a whole number greater than zero.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const [customer, plan] = await Promise.all([
+    Customer.findOne({ _id: customerId, tenantId }),
+    Plan.findOne({ _id: planId, tenantId, active: true }),
+  ]);
+  if (!customer) {
+    const error = new Error("Customer was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (!plan) {
+    const error = new Error("Plan was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const existingEvent = await UsageEvent.findOne({ tenantId, eventId });
+  if (existingEvent) {
+    const matchesPayload =
+      String(existingEvent.customerId) === String(customerId) &&
+      String(existingEvent.planId) === String(planId) &&
+      existingEvent.period === period &&
+      existingEvent.quantity === quantity;
+    if (!matchesPayload) {
+      const error = new Error("This eventId was already used for a different usage payload.");
+      error.statusCode = 409;
+      throw error;
+    }
+    const usageRecord = await UsageRecord.findOne({ tenantId, customerId, planId, period });
+    return { replayed: true, usageEvent: existingEvent, usageRecord };
+  }
+
+  const invoiceExists = await Invoice.exists({ tenantId, customerId, period });
+  if (invoiceExists) {
+    const error = new Error("This billing period is locked because an invoice has already been generated.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const existingRecord = await UsageRecord.findOne({ tenantId, customerId, planId, period });
+  if (existingRecord && existingRecord.quantity + quantity > MAX_USAGE_QUANTITY) {
+    const error = new Error("Accumulated usage quantity exceeds the maximum allowed per billing period.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  let usageEvent;
+  try {
+    usageEvent = await UsageEvent.create({
+      tenantId,
+      eventId,
+      source,
+      customerId,
+      planId,
+      customerNameSnapshot: customer.name,
+      planNameSnapshot: plan.name,
+      unitLabelSnapshot: plan.unitLabel,
+      unitPricePaiseSnapshot: plan.unitPricePaise,
+      period,
+      quantity,
+      simulated,
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      const concurrentEvent = await UsageEvent.findOne({ tenantId, eventId });
+      if (concurrentEvent) {
+        const matchesPayload =
+          String(concurrentEvent.customerId) === String(customerId) &&
+          String(concurrentEvent.planId) === String(planId) &&
+          concurrentEvent.period === period &&
+          concurrentEvent.quantity === quantity;
+        if (!matchesPayload) {
+          const conflict = new Error("This eventId was already used for a different usage payload.");
+          conflict.statusCode = 409;
+          throw conflict;
+        }
+        const usageRecord = await UsageRecord.findOne({ tenantId, customerId, planId, period });
+        return { replayed: true, usageEvent: concurrentEvent, usageRecord };
+      }
+    }
+    throw error;
+  }
+
+  try {
+    const usageRecord = await UsageRecord.findOneAndUpdate(
+      { tenantId, customerId, planId, period },
+      {
+        $inc: { quantity },
+        $setOnInsert: {
+          tenantId,
+          customerId,
+          planId,
+          customerNameSnapshot: customer.name,
+          planNameSnapshot: plan.name,
+          unitLabelSnapshot: plan.unitLabel,
+          unitPricePaiseSnapshot: plan.unitPricePaise,
+          period,
+        },
+      },
+      { new: true, upsert: true, runValidators: true }
+    );
+    return { replayed: false, usageEvent, usageRecord };
+  } catch (error) {
+    await UsageEvent.deleteOne({ _id: usageEvent._id, tenantId }).catch(() => {});
+    throw error;
+  }
 }
 
 router.get("/", async (req, res) => {
@@ -27,6 +175,38 @@ router.get("/", async (req, res) => {
   return res.json({ usageRecords });
 });
 
+router.get("/events", async (req, res) => {
+  const { UsageEvent } = req.models;
+  const filter = { tenantId: req.user.tenantId };
+  if (req.query.period) {
+    if (!validPeriod(req.query.period)) {
+      return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
+    }
+    filter.period = req.query.period;
+  }
+
+  const usageEvents = await UsageEvent.find(filter)
+    .sort({ receivedAt: -1, _id: -1 })
+    .limit(50);
+  return res.json({ usageEvents });
+});
+
+router.post("/ingest", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const tenantId = req.user.tenantId;
+  try {
+    const result = await ingestUsageEvent({ models: req.models, tenantId, body: req.body });
+    if (!result.replayed) {
+      publishWorkspaceUpdate(tenantId, { resource: "usage", action: "ingested" });
+    }
+    return res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
+});
+
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
   const { Customer, Plan, UsageRecord, Invoice } = req.models;
   const { customerId, planId, period } = req.body;
@@ -38,7 +218,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
   if (!validPeriod(period)) {
     return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
   }
-  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100000000) {
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_USAGE_QUANTITY) {
     return res.status(400).json({ message: "Quantity must be a whole number greater than zero." });
   }
 

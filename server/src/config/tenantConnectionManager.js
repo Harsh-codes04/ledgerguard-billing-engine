@@ -4,6 +4,7 @@ import { customerSchema } from "../models/Customer.js";
 import { invoiceSchema } from "../models/Invoice.js";
 import { ledgerEntrySchema } from "../models/LedgerEntry.js";
 import { planSchema } from "../models/Plan.js";
+import { usageEventSchema } from "../models/UsageEvent.js";
 import { usageRecordSchema } from "../models/UsageRecord.js";
 
 const LEGACY_COPY_ID = "central-tenant-data-v1";
@@ -174,6 +175,7 @@ export function bindTenantModels(connection) {
   return {
     Customer: connection.models.Customer || connection.model("Customer", customerSchema),
     Plan: connection.models.Plan || connection.model("Plan", planSchema),
+    UsageEvent: connection.models.UsageEvent || connection.model("UsageEvent", usageEventSchema),
     UsageRecord: connection.models.UsageRecord || connection.model("UsageRecord", usageRecordSchema),
     Invoice: connection.models.Invoice || connection.model("Invoice", invoiceSchema),
     LedgerEntry: connection.models.LedgerEntry || connection.model("LedgerEntry", ledgerEntrySchema),

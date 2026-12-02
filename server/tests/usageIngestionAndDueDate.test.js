@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import mongoose from "mongoose";
+import { defaultDueDate, parseDueDate } from "../src/routes/invoices.js";
+import { ingestUsageEvent } from "../src/routes/usage.js";
+
+function createInMemoryBillingModels() {
+  const tenantA = new mongoose.Types.ObjectId();
+  const customerA = new mongoose.Types.ObjectId();
+  const planA = new mongoose.Types.ObjectId();
+
+  const customers = [{ _id: customerA, tenantId: tenantA, name: "Northstar Coffee Roasters — Demo" }];
+  const plans = [{ _id: planA, tenantId: tenantA, name: "API requests (1,000 calls) — Demo", unitLabel: "1k calls", unitPricePaise: 12000, active: true }];
+  const events = [];
+  const records = [];
+  const invoices = [];
+
+  const models = {
+    Customer: {
+      async findOne({ _id, tenantId }) {
+        return customers.find((c) => String(c._id) === String(_id) && String(c.tenantId) === String(tenantId)) || null;
+      },
+    },
+    Plan: {
+      async findOne({ _id, tenantId, active }) {
+        return plans.find((p) => String(p._id) === String(_id) && String(p.tenantId) === String(tenantId) && p.active === active) || null;
+      },
+    },
+    Invoice: {
+      async exists({ tenantId, customerId, period }) {
+        return invoices.some((i) => String(i.tenantId) === String(tenantId) && String(i.customerId) === String(customerId) && i.period === period);
+      },
+    },
+    UsageEvent: {
+      async findOne({ tenantId, eventId }) {
+        return events.find((e) => String(e.tenantId) === String(tenantId) && e.eventId === eventId) || null;
+      },
+      async create(doc) {
+        const duplicate = events.find((e) => String(e.tenantId) === String(doc.tenantId) && e.eventId === doc.eventId);
+        if (duplicate) {
+          const error = new Error("Duplicate eventId");
+          error.code = 11000;
+          throw error;
+        }
+        const created = { _id: new mongoose.Types.ObjectId(), ...doc, receivedAt: new Date() };
+        events.push(created);
+        return created;
+      },
+      async deleteOne({ _id, tenantId }) {
+        const index = events.findIndex((e) => String(e._id) === String(_id) && String(e.tenantId) === String(tenantId));
+        if (index >= 0) events.splice(index, 1);
+      },
+    },
+    UsageRecord: {
+      async findOne({ tenantId, customerId, planId, period }) {
+        return records.find((r) =>
+          String(r.tenantId) === String(tenantId) &&
+          String(r.customerId) === String(customerId) &&
+          String(r.planId) === String(planId) &&
+          r.period === period
+        ) || null;
+      },
+      async findOneAndUpdate(filter, update) {
+        let existing = await this.findOne(filter);
+        if (!existing) {
+          existing = { _id: new mongoose.Types.ObjectId(), ...update.$setOnInsert, quantity: 0 };
+          records.push(existing);
+        }
+        existing.quantity += update.$inc.quantity;
+        return existing;
+      },
+    },
+  };
+
+  return { tenantId: String(tenantA), customerId: String(customerA), planId: String(planA), models, events, records, invoices };
+}
+
+test("ingestUsageEvent accumulates distinct events and idempotently replays duplicate eventId", async () => {
+  const ctx = createInMemoryBillingModels();
+
+  const first = await ingestUsageEvent({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    body: {
+      eventId: "cld_sim_00000001",
+      source: "cloudify-api-gateway",
+      customerId: ctx.customerId,
+      planId: ctx.planId,
+      period: "2026-12",
+      quantity: 12,
+      simulated: true,
+    },
+  });
+  assert.equal(first.replayed, false);
+  assert.equal(first.usageRecord.quantity, 12);
+
+  const replay = await ingestUsageEvent({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    body: {
+      eventId: "cld_sim_00000001",
+      source: "cloudify-api-gateway",
+      customerId: ctx.customerId,
+      planId: ctx.planId,
+      period: "2026-12",
+      quantity: 12,
+      simulated: true,
+    },
+  });
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.usageRecord.quantity, 12);
+  assert.equal(ctx.events.length, 1);
+
+  const second = await ingestUsageEvent({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    body: {
+      eventId: "cld_sim_00000002",
+      source: "cloudify-storage",
+      customerId: ctx.customerId,
+      planId: ctx.planId,
+      period: "2026-12",
+      quantity: 8,
+      simulated: true,
+    },
+  });
+  assert.equal(second.replayed, false);
+  assert.equal(second.usageRecord.quantity, 20);
+  assert.equal(ctx.events.length, 2);
+});
+
+test("ingestUsageEvent rejects reused eventId with conflicting payload and locked invoice periods", async () => {
+  const ctx = createInMemoryBillingModels();
+
+  await ingestUsageEvent({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    body: {
+      eventId: "cld_sim_conflict1",
+      source: "cloudify-api-gateway",
+      customerId: ctx.customerId,
+      planId: ctx.planId,
+      period: "2026-12",
+      quantity: 5,
+      simulated: true,
+    },
+  });
+
+  await assert.rejects(
+    () => ingestUsageEvent({
+      models: ctx.models,
+      tenantId: ctx.tenantId,
+      body: {
+        eventId: "cld_sim_conflict1",
+        source: "cloudify-api-gateway",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 9,
+        simulated: true,
+      },
+    }),
+    (error) => error.statusCode === 409
+  );
+
+  ctx.invoices.push({
+    tenantId: ctx.tenantId,
+    customerId: ctx.customerId,
+    period: "2026-12",
+  });
+
+  await assert.rejects(
+    () => ingestUsageEvent({
+      models: ctx.models,
+      tenantId: ctx.tenantId,
+      body: {
+        eventId: "cld_sim_after_lock",
+        source: "cloudify-storage",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 3,
+        simulated: true,
+      },
+    }),
+    (error) => error.statusCode === 409
+  );
+});
+
+test("ingestUsageEvent enforces tenant isolation on customer/plan lookup", async () => {
+  const ctx = createInMemoryBillingModels();
+  const otherTenantId = String(new mongoose.Types.ObjectId());
+
+  await assert.rejects(
+    () => ingestUsageEvent({
+      models: ctx.models,
+      tenantId: otherTenantId,
+      body: {
+        eventId: "cld_sim_cross_tenant",
+        source: "cloudify-api-gateway",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 4,
+        simulated: true,
+      },
+    }),
+    (error) => error.statusCode === 404
+  );
+});
+
+test("invoice due date helpers parse YYYY-MM-DD, reject invalid dates, and default to Net-15", () => {
+  const reference = new Date("2026-12-01T10:00:00.000Z");
+  const net15 = defaultDueDate(reference);
+  assert.equal(net15.toISOString(), "2026-12-16T23:59:59.999Z");
+
+  assert.equal(parseDueDate(""), null);
+  assert.equal(parseDueDate(undefined), null);
+  assert.equal(parseDueDate("2026-02-30"), "invalid");
+  assert.equal(parseDueDate("not-a-date"), "invalid");
+
+  const valid = parseDueDate("2026-12-25");
+  assert.equal(valid.toISOString(), "2026-12-25T23:59:59.999Z");
+});

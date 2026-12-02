@@ -26,6 +26,8 @@ export const invoiceSchema = new mongoose.Schema(
     lineItems: { type: [invoiceLineSchema], required: true },
     totalPaise: { type: Number, required: true, min: 0 },
     status: { type: String, enum: ["draft", "sent", "paid"], default: "draft" },
+    sentAt: { type: Date, default: null },
+    dueDate: { type: Date, default: null },
     demoBatchId: { type: String, default: null, index: true },
   },
   { timestamps: true }

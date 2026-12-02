@@ -11,26 +11,60 @@ const router = Router();
 router.use(authMiddleware);
 router.use(tenantDbMiddleware);
 
+const DEFAULT_NET_DAYS = 15;
+
 function validPeriod(period) {
   return typeof period === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
+}
+
+export function defaultDueDate(referenceDate = new Date(), netDays = DEFAULT_NET_DAYS) {
+  return new Date(Date.UTC(
+    referenceDate.getUTCFullYear(),
+    referenceDate.getUTCMonth(),
+    referenceDate.getUTCDate() + netDays,
+    23,
+    59,
+    59,
+    999
+  ));
+}
+
+export function parseDueDate(dueDateInput) {
+  if (dueDateInput === undefined || dueDateInput === null || dueDateInput === "") {
+    return null;
+  }
+  const text = String(dueDateInput).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const parsed = new Date(`${text}T23:59:59.999Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) {
+      return "invalid";
+    }
+    return parsed;
+  }
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? "invalid" : parsed;
 }
 
 router.get("/", async (req, res) => {
   const { Invoice } = req.models;
   const invoices = await Invoice.find({ tenantId: req.user.tenantId })
     .sort({ createdAt: -1 })
-    .select("customerId customerNameSnapshot period lineItems totalPaise status createdAt");
+    .select("customerId customerNameSnapshot period lineItems totalPaise status sentAt dueDate createdAt");
   return res.json({ invoices });
 });
 
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
   const { Customer, UsageRecord, Invoice } = req.models;
   const { customerId, period } = req.body;
+  const parsedDueDate = parseDueDate(req.body.dueDate);
   if (!mongoose.isValidObjectId(customerId)) {
     return res.status(400).json({ message: "Choose a valid customer." });
   }
   if (!validPeriod(period)) {
     return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
+  }
+  if (parsedDueDate === "invalid") {
+    return res.status(400).json({ message: "Enter a valid due date." });
   }
 
   const tenantId = req.user.tenantId;
@@ -68,6 +102,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     lineItems,
     totalPaise,
     status: "draft",
+    dueDate: parsedDueDate || defaultDueDate(),
   });
   publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "created" });
   return res.status(201).json({ invoice });
@@ -83,18 +118,31 @@ router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"),
 
   const tenantId = req.tenantId;
   if (nextStatus === "sent") {
+    const parsedDueDate = parseDueDate(req.body.dueDate);
+    if (parsedDueDate === "invalid") {
+      return res.status(400).json({ message: "Enter a valid due date." });
+    }
+    const existing = await Invoice.findOne({ _id: invoiceId, tenantId });
+    if (!existing) return res.status(404).json({ message: "Invoice was not found in this workspace." });
+    if (existing.status !== "draft") {
+      return res.status(409).json({ message: "Only draft invoices can be sent." });
+    }
+    const now = new Date();
     const invoice = await Invoice.findOneAndUpdate(
       { _id: invoiceId, tenantId, status: "draft" },
-      { $set: { status: "sent" } },
+      {
+        $set: {
+          status: "sent",
+          sentAt: now,
+          dueDate: parsedDueDate || existing.dueDate || defaultDueDate(now),
+        },
+      },
       { new: true, runValidators: true }
     );
     if (invoice) {
       publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "sent" });
       return res.json({ invoice });
     }
-
-    const existing = await Invoice.findOne({ _id: invoiceId, tenantId });
-    if (!existing) return res.status(404).json({ message: "Invoice was not found in this workspace." });
     return res.status(409).json({ message: "Only draft invoices can be sent." });
   }
 

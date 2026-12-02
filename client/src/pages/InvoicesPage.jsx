@@ -98,6 +98,7 @@ export default function InvoicesPage() {
           customers={data.customers}
           plans={data.plans}
           invoices={data.invoices}
+          refreshSignal={refreshKey}
           onInvoicesChanged={(invoices) =>
             setData((current) => ({ ...current, invoices }))
           }

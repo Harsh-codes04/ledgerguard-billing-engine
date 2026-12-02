@@ -8,12 +8,15 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Cloud,
   Download,
   FileCheck2,
   Lock,
   Plus,
   Receipt,
   ReceiptText,
+  RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Trash2,
@@ -57,6 +60,29 @@ function makeIdempotencyKey() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function makeSimulatedEventId() {
+  const bytes = window.crypto.getRandomValues(new Uint8Array(6));
+  const suffix = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `cld_sim_${suffix}`;
+}
+
+function defaultDueDateInput(days = 15) {
+  const target = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  return target.toISOString().slice(0, 10);
+}
+
+function formatDateLabel(value) {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return parsed.toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" });
+}
+
+function isInvoiceOverdue(invoice) {
+  if (!invoice || invoice.status !== "sent" || !invoice.dueDate) return false;
+  return new Date(invoice.dueDate).getTime() < Date.now();
+}
+
 function InvoiceStatusPill({ status }) {
   if (status === "paid") {
     return (
@@ -82,12 +108,18 @@ function InvoiceStatusPill({ status }) {
   );
 }
 
-export default function BillingPanel({ customers, plans, invoices, onInvoicesChanged }) {
+export default function BillingPanel({ customers, plans, invoices, refreshSignal = 0, onInvoicesChanged }) {
   const [period, setPeriod] = useState(currentPeriod);
   const [customerId, setCustomerId] = useState("");
   const [planId, setPlanId] = useState("");
   const [quantity, setQuantity] = useState("1");
+  const [usageMode, setUsageMode] = useState("simulator");
+  const [meterSource, setMeterSource] = useState("cloudify-api-gateway");
+  const [eventId, setEventId] = useState(makeSimulatedEventId);
+  const [lastEventPayload, setLastEventPayload] = useState(null);
+  const [dueDate, setDueDate] = useState(() => defaultDueDateInput(15));
   const [usageRecords, setUsageRecords] = useState([]);
+  const [usageEvents, setUsageEvents] = useState([]);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
@@ -112,9 +144,14 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
   useEffect(() => {
     let active = true;
     setLoading(true);
-    apiRequest(`/api/usage?period=${encodeURIComponent(period)}`)
-      .then((data) => {
-        if (active) setUsageRecords(data.usageRecords || []);
+    Promise.all([
+      apiRequest(`/api/usage?period=${encodeURIComponent(period)}`),
+      apiRequest(`/api/usage/events?period=${encodeURIComponent(period)}`),
+    ])
+      .then(([usageData, eventsData]) => {
+        if (!active) return;
+        setUsageRecords(usageData.usageRecords || []);
+        setUsageEvents(eventsData.usageEvents || []);
       })
       .catch((requestError) => {
         if (active) setError(requestError.message);
@@ -125,7 +162,7 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
     return () => {
       active = false;
     };
-  }, [period]);
+  }, [period, refreshSignal]);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c._id === customerId),
@@ -180,17 +217,67 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
     setSuccess("");
     setBusy(true);
     try {
-      const data = await apiRequest("/api/usage", {
-        method: "POST",
-        body: { customerId, planId, period, quantity: Number(quantity) },
-      });
-      setUsageRecords((current) => [data.usageRecord, ...current]);
-      setSuccess(`Usage logged for ${data.usageRecord.customerNameSnapshot} (${data.usageRecord.quantity} ${data.usageRecord.unitLabelSnapshot}).`);
+      if (usageMode === "simulator") {
+        const payload = {
+          eventId: eventId.trim(),
+          source: meterSource,
+          customerId,
+          planId,
+          period,
+          quantity: Number(quantity),
+          simulated: true,
+        };
+        const data = await apiRequest("/api/usage/ingest", {
+          method: "POST",
+          body: payload,
+        });
+        setLastEventPayload(payload);
+        if (data.usageRecord) {
+          setUsageRecords((current) => {
+            const exists = current.some((item) => item._id === data.usageRecord._id);
+            return exists
+              ? current.map((item) => (item._id === data.usageRecord._id ? data.usageRecord : item))
+              : [data.usageRecord, ...current];
+          });
+        }
+        if (data.usageEvent) {
+          setUsageEvents((current) => {
+            const exists = current.some((item) => item._id === data.usageEvent._id);
+            return exists ? current : [data.usageEvent, ...current];
+          });
+        }
+        if (data.replayed) {
+          setSuccess(
+            `Idempotent replay verified: event “${data.usageEvent.eventId}” was already recorded, so period quantity stayed at ${data.usageRecord?.quantity ?? payload.quantity} ${data.usageEvent.unitLabelSnapshot}.`
+          );
+        } else {
+          setSuccess(
+            `Simulated Cloudify event “${data.usageEvent.eventId}” ingested (+${data.usageEvent.quantity} ${data.usageEvent.unitLabelSnapshot}; cycle total is now ${data.usageRecord.quantity}).`
+          );
+          setEventId(makeSimulatedEventId());
+        }
+      } else {
+        const data = await apiRequest("/api/usage", {
+          method: "POST",
+          body: { customerId, planId, period, quantity: Number(quantity) },
+        });
+        setUsageRecords((current) => [data.usageRecord, ...current]);
+        setSuccess(`Usage logged for ${data.usageRecord.customerNameSnapshot} (${data.usageRecord.quantity} ${data.usageRecord.unitLabelSnapshot}).`);
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function replayLastSimulatedEvent() {
+    if (!lastEventPayload) return;
+    setMeterSource(lastEventPayload.source);
+    setCustomerId(lastEventPayload.customerId);
+    setPlanId(lastEventPayload.planId);
+    setQuantity(String(lastEventPayload.quantity));
+    setEventId(lastEventPayload.eventId);
   }
 
   async function removeUsage(record) {
@@ -212,7 +299,7 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
     try {
       const data = await apiRequest("/api/invoices", {
         method: "POST",
-        body: { customerId, period },
+        body: { customerId, period, ...(dueDate ? { dueDate } : {}) },
       });
       onInvoicesChanged([data.invoice, ...invoices]);
       setSuccess(`Draft invoice generated for ${data.invoice.customerNameSnapshot} (${period}) totaling ${formatMoney(data.invoice.totalPaise)}.`);
@@ -256,12 +343,13 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
   }
 
   function exportInvoices() {
-    const headings = ["Invoice ID", "Customer", "Billing period", "Status", "Total (INR)", "Line items"];
+    const headings = ["Invoice ID", "Customer", "Billing period", "Status", "Due date", "Total (INR)", "Line items"];
     const rows = filteredInvoices.map((invoice) => [
       invoice._id,
       invoice.customerNameSnapshot,
       invoice.period,
       invoice.status,
+      invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : "",
       (invoice.totalPaise / 100).toFixed(2),
       (invoice.lineItems || [])
         .map((line) => `${line.description}: ${line.quantity} ${line.unitLabel}`)
@@ -372,28 +460,119 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
 
       {/* SECTION 1: Metered Usage Ledger & Entry */}
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.4fr)]">
-        {/* Record Billable Usage Form */}
+        {/* Record Billable Usage / Cloudify Metering Simulator Form */}
         <form
           className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card"
           onSubmit={addUsage}
         >
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-4 flex items-center justify-between gap-2">
             <div className="grid h-10 w-10 place-items-center rounded-xl bg-champagne-50 border border-champagne-200 text-champagne-700">
-              <Plus size={19} strokeWidth={2.2} />
+              {usageMode === "simulator" ? <Cloud size={19} strokeWidth={2.2} /> : <Plus size={19} strokeWidth={2.2} />}
             </div>
-            <span className="rounded-full bg-ivory-200 px-2.5 py-0.5 text-[10px] font-bold text-ink-600">
-              Usage Logging
-            </span>
+            <div className="flex items-center rounded-xl border border-ivory-300 bg-ivory-50 p-1 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setUsageMode("simulator")}
+                className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                  usageMode === "simulator"
+                    ? "bg-white text-ink-950 shadow-sm"
+                    : "text-ink-500 hover:text-ink-800"
+                }`}
+              >
+                Cloudify Simulator
+              </button>
+              <button
+                type="button"
+                onClick={() => setUsageMode("manual")}
+                className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                  usageMode === "manual"
+                    ? "bg-white text-ink-950 shadow-sm"
+                    : "text-ink-500 hover:text-ink-800"
+                }`}
+              >
+                Manual Entry
+              </button>
+            </div>
           </div>
 
-          <h2 className="font-display text-base font-bold text-ink-950">
-            Record Billable Usage
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-base font-bold text-ink-950">
+              {usageMode === "simulator" ? "Cloudify Metering Simulator" : "Record Billable Usage"}
+            </h2>
+            {usageMode === "simulator" && (
+              <span className="rounded-full border border-champagne-300 bg-champagne-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-champagne-800">
+                Simulator
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-xs text-ink-500 leading-relaxed">
-            Record metered consumption for {formatPeriodLabel(period)}. The plan’s price is snapshotted immediately.
+            {usageMode === "simulator"
+              ? `Simulate idempotent metered events from Cloudify Storage or API Gateway for ${formatPeriodLabel(period)} without external Cloudify credentials.`
+              : `Record metered consumption for ${formatPeriodLabel(period)}. The plan’s price is snapshotted immediately.`}
           </p>
 
           <div className="mt-5 space-y-4">
+            {usageMode === "simulator" && (
+              <>
+                <div>
+                  <label
+                    className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+                    htmlFor="meterSource"
+                  >
+                    Cloudify Source Service <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    id="meterSource"
+                    value={meterSource}
+                    onChange={(event) => setMeterSource(event.target.value)}
+                    className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+                  >
+                    <option value="cloudify-api-gateway">Cloudify API Gateway (calls)</option>
+                    <option value="cloudify-storage">Cloudify Object Storage (GB-month)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label
+                      className="block text-xs font-semibold uppercase tracking-wider text-ink-600"
+                      htmlFor="usageEventId"
+                    >
+                      Idempotent Event ID <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {lastEventPayload && (
+                        <button
+                          type="button"
+                          onClick={replayLastSimulatedEvent}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-champagne-800 hover:underline"
+                          title="Reuse last ingested event ID to test idempotent replay"
+                        >
+                          <RotateCcw size={11} /> Replay last
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setEventId(makeSimulatedEventId())}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-jade-700 hover:underline"
+                      >
+                        <RefreshCw size={11} /> New ID
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    id="usageEventId"
+                    type="text"
+                    minLength="8"
+                    maxLength="128"
+                    value={eventId}
+                    onChange={(event) => setEventId(event.target.value)}
+                    required
+                    className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2 text-xs font-mono text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+                  />
+                </div>
+              </>
+            )}
             <div>
               <label
                 className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
@@ -498,7 +677,11 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
               {selectedInvoice
                 ? "Invoice Already Generated"
                 : busy
-                ? "Recording Usage…"
+                ? usageMode === "simulator"
+                  ? "Ingesting Event…"
+                  : "Recording Usage…"
+                : usageMode === "simulator"
+                ? "Send Simulated Usage Event"
                 : "Log Usage Record"}
             </button>
           </div>
@@ -611,7 +794,7 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
             </div>
 
             {selectedCustomer && (
-              <div className="rounded-xl border border-ivory-200 bg-ivory-50 p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+              <div className="rounded-xl border border-ivory-200 bg-ivory-50 p-3 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
                 <div className="text-xs">
                   <p className="font-semibold text-ink-900">
                     Selected Customer: {selectedCustomer.name}
@@ -621,23 +804,68 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={generateInvoice}
-                  disabled={
-                    busy ||
-                    !selectedCustomerUninvoicedRecords.length ||
-                    Boolean(selectedInvoice)
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-jade-600 hover:bg-jade-500 px-3.5 py-2 text-xs font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-50 shadow-sm shrink-0"
-                >
-                  <FileCheck2 size={14} />
-                  {selectedInvoice
-                    ? `Invoice Created (${formatMoney(selectedInvoice.totalPaise)})`
-                    : busy
-                    ? "Generating…"
-                    : `Generate Invoice (${formatMoney(selectedCustomerUninvoicedTotal)})`}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-600">
+                    <span>Due:</span>
+                    <input
+                      type="date"
+                      aria-label="Invoice due date"
+                      value={dueDate}
+                      onChange={(event) => setDueDate(event.target.value)}
+                      disabled={Boolean(selectedInvoice)}
+                      className="rounded-lg border border-ivory-300 bg-white px-2 py-1 text-xs font-mono text-ink-900 outline-none focus:border-jade-600 disabled:opacity-60"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={generateInvoice}
+                    disabled={
+                      busy ||
+                      !selectedCustomerUninvoicedRecords.length ||
+                      Boolean(selectedInvoice)
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-jade-600 hover:bg-jade-500 px-3.5 py-2 text-xs font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-50 shadow-sm shrink-0"
+                  >
+                    <FileCheck2 size={14} />
+                    {selectedInvoice
+                      ? `Invoice Created (${formatMoney(selectedInvoice.totalPaise)})`
+                      : busy
+                      ? "Generating…"
+                      : `Generate Invoice (${formatMoney(selectedCustomerUninvoicedTotal)})`}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {usageEvents.length > 0 && (
+              <div className="border-t border-ivory-200 pt-3">
+                <div className="mb-2 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-ink-500">
+                  <span>Recent Ingested Metered Events</span>
+                  <span>{usageEvents.length} shown</span>
+                </div>
+                <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                  {usageEvents.slice(0, 8).map((ev) => (
+                    <div
+                      key={ev._id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ivory-200 bg-ivory-50 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="rounded bg-white border border-ivory-300 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-700">
+                          {ev.source}
+                        </span>
+                        {ev.simulated && (
+                          <span className="rounded bg-champagne-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-champagne-800">
+                            Sim
+                          </span>
+                        )}
+                        <span className="truncate font-mono text-ink-600">{ev.eventId}</span>
+                      </div>
+                      <span className="font-mono font-semibold text-ink-900">
+                        +{ev.quantity} {ev.unitLabelSnapshot} ({ev.customerNameSnapshot})
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -718,6 +946,7 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
           <div className="divide-y divide-ivory-200">
             {filteredInvoices.map((invoice) => {
               const isExpanded = expandedInvoiceId === invoice._id;
+              const overdue = isInvoiceOverdue(invoice);
 
               return (
                 <article key={invoice._id} className="py-4 first:pt-2 last:pb-2">
@@ -730,12 +959,20 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
                         <p className="font-semibold text-sm text-ink-950 truncate">
                           {invoice.customerNameSnapshot}
                         </p>
-                        <p className="text-xs text-ink-500 flex items-center gap-2 mt-0.5">
+                        <p className="text-xs text-ink-500 flex flex-wrap items-center gap-2 mt-0.5">
                           <span className="font-mono text-ink-700 font-medium">
                             Cycle: {invoice.period}
                           </span>
                           <span>·</span>
                           <span>{invoice.lineItems?.length || 0} line item{invoice.lineItems?.length === 1 ? "" : "s"}</span>
+                          {invoice.dueDate && (
+                            <>
+                              <span>·</span>
+                              <span className={overdue ? "font-semibold text-rose-700" : ""}>
+                                Due {formatDateLabel(invoice.dueDate)}
+                              </span>
+                            </>
+                          )}
                           <span>·</span>
                           <span className="font-mono text-[10px] text-ink-400">
                             #{invoice._id.slice(-6)}
@@ -750,6 +987,11 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
                       </span>
 
                       <InvoiceStatusPill status={invoice.status} />
+                      {overdue && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700">
+                          Overdue
+                        </span>
+                      )}
 
                       {/* Expand details toggle */}
                       <button
@@ -791,9 +1033,13 @@ export default function BillingPanel({ customers, plans, invoices, onInvoicesCha
                   {/* Expanded Itemized Breakdown Drawer */}
                   {isExpanded && (
                     <div className="mt-3 rounded-xl border border-ivory-300 bg-ivory-50/80 p-4 space-y-3">
-                      <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-ink-500 border-b border-ivory-200 pb-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-ink-500 border-b border-ivory-200 pb-2">
                         <span>Itemized Consumption Breakdown</span>
-                        <span className="font-mono">Reference: {invoice._id}</span>
+                        <div className="flex flex-wrap items-center gap-3 font-mono font-semibold normal-case text-ink-600">
+                          {invoice.sentAt && <span>Sent: {formatDateLabel(invoice.sentAt)}</span>}
+                          {invoice.dueDate && <span>Due: {formatDateLabel(invoice.dueDate)}</span>}
+                          <span>Reference: {invoice._id}</span>
+                        </div>
                       </div>
 
                       <div className="divide-y divide-ivory-200">
