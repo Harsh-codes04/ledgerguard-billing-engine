@@ -327,4 +327,141 @@ router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"),
   }
 });
 
+export async function executePaymentRollbackDemo({
+  models,
+  tenantConnection,
+  tenantId,
+  invoiceId,
+}) {
+  const { Invoice, LedgerEntry } = models;
+  const existing = await Invoice.findOne({ _id: invoiceId, tenantId });
+  if (!existing) {
+    const error = new Error("Invoice was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (existing.status !== "sent") {
+    const error = new Error("Only sent invoices can run the transaction rollback simulation.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const session = await tenantConnection.startSession();
+  const simulatedKeyHash = createHash("sha256")
+    .update(`rollback-sim:${tenantId}:${invoiceId}:${randomUUID()}`)
+    .digest("hex");
+
+  let simulatedAbortReason = "Simulated mid-flight timeout before transaction commit.";
+  try {
+    await session.withTransaction(async () => {
+      await Invoice.findOneAndUpdate(
+        { _id: invoiceId, tenantId, status: "sent" },
+        { $set: { status: "paid" } },
+        { new: true, session, runValidators: true }
+      );
+      await LedgerEntry.create([{
+        tenantId,
+        invoiceId,
+        eventType: "PAYMENT_RECEIVED",
+        idempotencyKeyHash: simulatedKeyHash,
+        amountPaise: existing.totalPaise,
+      }], { session });
+
+      const abortError = new Error(simulatedAbortReason);
+      abortError.isSimulatedRollback = true;
+      throw abortError;
+    }, {
+      readPreference: "primary",
+      readConcern: { level: "snapshot" },
+      writeConcern: { w: "majority" },
+    });
+  } catch (error) {
+    if (!error?.isSimulatedRollback) {
+      throw error;
+    }
+  } finally {
+    await session.endSession();
+  }
+
+  const [verifiedInvoice, ledgerExists] = await Promise.all([
+    Invoice.findOne({ _id: invoiceId, tenantId }),
+    LedgerEntry.exists({ tenantId, invoiceId, eventType: "PAYMENT_RECEIVED" }),
+  ]);
+
+  return {
+    rolledBack: verifiedInvoice?.status === "sent" && !ledgerExists,
+    invoiceStatus: verifiedInvoice?.status || existing.status,
+    ledgerEntryWritten: Boolean(ledgerExists),
+    invoice: verifiedInvoice,
+    reason: simulatedAbortReason,
+  };
+}
+
+router.post("/:invoiceId/simulate-rollback", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { AuditEvent } = req.models;
+  const { invoiceId } = req.params;
+  if (!mongoose.isValidObjectId(invoiceId)) {
+    return res.status(404).json({ message: "Invoice was not found in this workspace." });
+  }
+
+  const tenantId = req.tenantId;
+  let releaseLock = async () => {};
+  let redisLockUsed = false;
+  if (process.env.REDIS_URL) {
+    try {
+      const lock = await acquirePaymentLock(tenantId, invoiceId, randomUUID());
+      if (!lock) {
+        return res.status(409).json({ message: "This payment is already locked by an active request." });
+      }
+      releaseLock = lock;
+      redisLockUsed = true;
+    } catch {
+      redisLockUsed = false;
+    }
+  }
+
+  try {
+    const result = await executePaymentRollbackDemo({
+      models: req.models,
+      tenantConnection: req.tenantConnection,
+      tenantId,
+      invoiceId,
+    });
+    await recordAuditEvent({
+      AuditEvent,
+      req,
+      action: "PAYMENT_ROLLBACK_SIMULATED",
+      resource: "payments",
+      resourceId: invoiceId,
+      payload: {
+        invoiceId,
+        rolledBack: result.rolledBack,
+        invoiceStatus: result.invoiceStatus,
+        redisLockUsed,
+      },
+    });
+    return res.status(200).json({
+      ...result,
+      simulatedFailureStatus: 409,
+      redisLockUsed,
+      message: result.rolledBack
+        ? `Mid-flight failure rolled back cleanly: invoice remains "${result.invoiceStatus}" with 0 ledger entries written.`
+        : "Rollback verification did not match expected state.",
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    if (error.code === 20 || /transaction numbers are only allowed|replica set/i.test(error.message || "")) {
+      return res.status(503).json({
+        rolledBack: false,
+        message: "Transaction rollback demo requires MongoDB Atlas or a replica-set MongoDB instance.",
+      });
+    }
+    throw error;
+  } finally {
+    await releaseLock();
+  }
+});
+
 export default router;

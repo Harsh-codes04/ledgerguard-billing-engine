@@ -144,6 +144,7 @@ export default function BillingPanel({
   const [decryptedInvoices, setDecryptedInvoices] = useState({});
   const [checkoutInvoice, setCheckoutInvoice] = useState(null);
   const [checkoutMethod, setCheckoutMethod] = useState("upi");
+  const [rollbackState, setRollbackState] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
@@ -495,6 +496,31 @@ export default function BillingPanel({
         `Recurring cycle ${period}: ${summary.billedCount} subscription(s) billed, ${summary.skippedCount} skipped (already billed or locked).`
       );
     } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function simulateTransactionRollback(invoice) {
+    setError("");
+    setSuccess("");
+    setRollbackState(null);
+    setBusy(true);
+    try {
+      const data = await apiRequest(`/api/invoices/${invoice._id}/simulate-rollback`, {
+        method: "POST",
+        body: {},
+      });
+      setRollbackState(data);
+      if (data.invoice) {
+        onInvoicesChanged(
+          invoices.map((item) => (item._id === invoice._id ? data.invoice : item))
+        );
+      }
+      setSuccess(data.message);
+    } catch (requestError) {
+      setRollbackState({ rolledBack: false, message: requestError.message });
       setError(requestError.message);
     } finally {
       setBusy(false);
@@ -1341,7 +1367,10 @@ export default function BillingPanel({
                       {invoice.status === "sent" && (
                         <button
                           type="button"
-                          onClick={() => setCheckoutInvoice(invoice)}
+                          onClick={() => {
+                            setRollbackState(null);
+                            setCheckoutInvoice(invoice);
+                          }}
                           disabled={busy}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-jade-300 bg-jade-50 hover:bg-jade-100 px-3 py-1.5 text-xs font-bold text-jade-900 transition disabled:opacity-60"
                         >
@@ -1513,15 +1542,48 @@ export default function BillingPanel({
                   ))}
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => advanceInvoice(checkoutInvoice)}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-jade-600 hover:bg-jade-500 px-4 py-2.5 text-xs font-bold text-white transition disabled:opacity-60"
-              >
-                <CreditCard size={14} />
-                {busy ? "Processing Simulated Payment…" : `Simulate ${checkoutMethod.toUpperCase()} Payment (${formatMoney(checkoutInvoice.totalPaise)})`}
-              </button>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => advanceInvoice(checkoutInvoice)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-jade-600 hover:bg-jade-500 px-4 py-2.5 text-xs font-bold text-white transition disabled:opacity-60"
+                >
+                  <CreditCard size={14} />
+                  {busy ? "Processing Simulated Payment…" : `Simulate ${checkoutMethod.toUpperCase()} Payment (${formatMoney(checkoutInvoice.totalPaise)})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => simulateTransactionRollback(checkoutInvoice)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 px-4 py-2 text-xs font-bold text-rose-800 transition disabled:opacity-60"
+                >
+                  <RotateCcw size={13} />
+                  Simulate Mid-Flight Failure &amp; ACID Rollback
+                </button>
+              </div>
+              {rollbackState && (
+                <div
+                  className={`rounded-xl border p-3 text-xs leading-relaxed ${
+                    rollbackState.rolledBack
+                      ? "border-jade-300 bg-jade-50 text-jade-900"
+                      : "border-rose-300 bg-rose-50 text-rose-800"
+                  }`}
+                  role="status"
+                >
+                  <p className="font-bold">
+                    {rollbackState.rolledBack
+                      ? "Transaction Rollback Verified (State Preserved)"
+                      : "Rollback Check"}
+                  </p>
+                  <p className="mt-1">{rollbackState.message}</p>
+                  {rollbackState.rolledBack && (
+                    <p className="mt-1 font-mono text-[10px]">
+                      Status: {rollbackState.invoiceStatus} · Ledger written: {String(rollbackState.ledgerEntryWritten)} · Redis lock: {rollbackState.redisLockUsed ? "yes" : "skipped (no REDIS_URL)"}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </section>
         </div>

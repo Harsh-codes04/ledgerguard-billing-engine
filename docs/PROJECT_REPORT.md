@@ -27,15 +27,16 @@ LedgerGuard separates the **Central Control Plane** (`Tenant`, `User`, `SigningK
 1. **Authentication, RBAC & Team Management:** Organization registration in a MongoDB transaction, `bcryptjs` (cost 12), RS256 HTTP-only cookie JWTs, and `OrgAdmin` invitations for `BillingManager` and read-only `Auditor` roles.
 2. **Idempotent Usage Ingestion & Cloudify Simulator:** `UsageEvent` deduplicates metered usage by `(tenantId, eventId)` and atomically increments `UsageRecord.quantity` via `$inc`, with compensation rollback on failure.
 3. **Subscriptions & Invoice Lifecycle:** Monthly `Subscription` schedules with an idempotent cycle runner (`POST /api/subscriptions/run-cycle`), `dueDate` / `sentAt` tracking, overdue status detection, CSV export, and a Razorpay Checkout Simulator modal.
-4. **Transactional Payment Ledger:** `PATCH /api/invoices/:invoiceId/status` (`paid`) requires an `Idempotency-Key`, acquires a Redis mutex (`SET NX PX`), updates `Invoice` and creates an immutable `LedgerEntry` inside one MongoDB replica-set transaction.
-5. **Analytics & Real-Time Updates:** Six-month MongoDB aggregation feeding Chart.js stacked bar charts, paired with Socket.IO tenant rooms emitting data-free `workspace:changed` notifications.
+4. **Transactional Payment Ledger & Rollback Resiliency:** `PATCH /api/invoices/:invoiceId/status` (`paid`) requires an `Idempotency-Key`, acquires a Redis mutex (`SET NX PX`), updates `Invoice` and creates an immutable `LedgerEntry` inside one MongoDB replica-set transaction. `POST /api/invoices/:invoiceId/simulate-rollback` demonstrates mid-flight abort & ACID rollback in the Checkout Simulator UI.
+5. **Analytics, Resource Limits & Real-Time Updates:** Six-month MongoDB aggregation + current-period resource expenditure breakdown and tier quota limits feeding two Chart.js visualizations (`BillingHistoryChart` & `ResourceBreakdownChart`), paired with Socket.IO tenant rooms emitting data-free `workspace:changed` notifications.
 6. **Zero-Knowledge Vault, Audit Chain & Webhook Sandbox:** PBKDF2-SHA256 (`310,000` iterations) + AES-GCM-256 + HMAC-SHA256 blind indexing (`zkVault.js`), SHA-256 `amountCommitment`, `AuditEvent` hash-chain verification (`GET /api/audit/verify`), and an HMAC-SHA256 webhook delivery simulator.
 
 ## 5. Verification & Test Results
 - **Backend Automated Unit Tests (`node --test`):**
   - `server/tests/usageIngestionAndDueDate.test.js`: **4/4 passed** (event accumulation, idempotent `eventId` replay, 409 conflict/invoice-lock checks, tenant isolation, Net-15/date parsing).
-  - `server/tests/securityAndBilling.test.js`: **4/4 passed** (recurring subscription idempotency, SHA-256 audit hash-chain tamper detection, 2048-bit RSA request-payload verification & tamper/expiry rejection, AES-GCM envelope validation).
-- **Frontend Production Build (`npm run build`):** Built cleanly with Vite (`client/dist/`).
+  - `server/tests/securityAndBilling.test.js`: **6/6 passed** (recurring subscription idempotency, SHA-256 audit hash-chain tamper detection, 2048-bit RSA request-payload verification & tamper/expiry rejection, AES-GCM envelope validation, ACID transaction rollback simulation, tier utilization limits).
+- **Crypto & Audit Benchmark (`npm run benchmark --workspace server`):** 2048-bit RSA payload verification averaged **0.651 ms** (p95 **1.098 ms** over 100 runs); 1,000-event SHA-256 audit chain verification completed in **38.92 ms**.
+- **Frontend Production Build (`npm run build`):** Built cleanly with Vite (1,633 modules into `client/dist/`).
 - **Static & Syntax Verification (`node --check`):** Passed across all server modules.
 - **Note on External Dependencies:** Payment settlement requires `REDIS_URL` and a MongoDB replica set (Atlas) at runtime; live Cloudify, Razorpay, and outbound webhook calls are intentionally represented by clearly labeled simulators.
 

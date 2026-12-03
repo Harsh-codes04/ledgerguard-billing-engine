@@ -9,6 +9,7 @@
     "keys:generate": "node scripts/generateJwtKeys.js",
     "migrate:legacy": "node scripts/migrateTenantData.js",
     "verify:isolation": "node scripts/verifyTenantIsolation.js",
+    "benchmark": "node scripts/benchmarkPerformance.js",
     "demo:seed": "node scripts/seedDemoData.js",
     "demo:clean": "node scripts/cleanDemoData.js"
   },

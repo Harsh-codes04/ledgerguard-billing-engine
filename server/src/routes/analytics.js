@@ -6,6 +6,25 @@ const router = Router();
 router.use(authMiddleware);
 router.use(tenantDbMiddleware);
 
+export const PLAN_TIER_LIMITS = {
+  STARTER: { label: "Starter Tier", monthlyUnitsLimit: 50_000, monthlyBudgetPaise: 5_000_000 },
+  GROWTH: { label: "Growth Tier", monthlyUnitsLimit: 500_000, monthlyBudgetPaise: 25_000_000 },
+  ENTERPRISE: { label: "Enterprise Tier", monthlyUnitsLimit: 5_000_000, monthlyBudgetPaise: 100_000_000 },
+};
+
+export function computeTierUtilization(planTier = "STARTER", unitsUsed = 0, budgetUsedPaise = 0) {
+  const normalizedTier = PLAN_TIER_LIMITS[planTier] ? planTier : "STARTER";
+  const limits = PLAN_TIER_LIMITS[normalizedTier];
+  return {
+    planTier: normalizedTier,
+    ...limits,
+    unitsUsed,
+    unitsUtilizationPct: Math.min(100, Math.round((unitsUsed / limits.monthlyUnitsLimit) * 100)),
+    budgetUsedPaise,
+    budgetUtilizationPct: Math.min(100, Math.round((budgetUsedPaise / limits.monthlyBudgetPaise) * 100)),
+  };
+}
+
 function recentPeriods(endPeriod, count = 6) {
   const [year, month] = endPeriod.split("-").map(Number);
   return Array.from({ length: count }, (_, index) => {
@@ -24,8 +43,9 @@ router.get("/summary", async (req, res) => {
     return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
   }
   const periods = recentPeriods(period);
+  const queryStarted = performance.now();
 
-  const [invoiceGroups, usageGroups, customerCount, activePlanCount, paymentCount] = await Promise.all([
+  const [invoiceGroups, usageGroups, resourceGroups, customerCount, activePlanCount, paymentCount] = await Promise.all([
     Invoice.aggregate([
       { $match: { tenantId, period: { $in: periods } } },
       {
@@ -46,27 +66,39 @@ router.get("/summary", async (req, res) => {
         },
       },
     ]),
+    UsageRecord.aggregate([
+      { $match: { tenantId, period } },
+      {
+        $group: {
+          _id: { planName: "$planNameSnapshot", unitLabel: "$unitLabelSnapshot" },
+          units: { $sum: "$quantity" },
+          billedPaise: { $sum: { $multiply: ["$quantity", "$unitPricePaiseSnapshot"] } },
+        },
+      },
+      { $sort: { billedPaise: -1 } },
+    ]),
     Customer.countDocuments({ tenantId }),
     Plan.countDocuments({ tenantId, active: true }),
     LedgerEntry.countDocuments({ tenantId, eventType: "PAYMENT_RECEIVED" }),
   ]);
 
+  const queryTimeMs = Number((performance.now() - queryStarted).toFixed(2));
   const invoicesByPeriod = new Map();
   for (const group of invoiceGroups) {
-    const period = group._id.period;
-    if (!invoicesByPeriod.has(period)) invoicesByPeriod.set(period, { invoiceCount: 0, totalPaise: 0, paidPaise: 0 });
-    const row = invoicesByPeriod.get(period);
+    const groupPeriod = group._id.period;
+    if (!invoicesByPeriod.has(groupPeriod)) invoicesByPeriod.set(groupPeriod, { invoiceCount: 0, totalPaise: 0, paidPaise: 0 });
+    const row = invoicesByPeriod.get(groupPeriod);
     row.invoiceCount += group.count;
     row.totalPaise += group.amountPaise;
     if (group._id.status === "paid") row.paidPaise += group.amountPaise;
   }
   const usageByPeriod = new Map(usageGroups.map((group) => [group._id, group]));
 
-  const history = periods.map((period) => {
-    const invoiceTotals = invoicesByPeriod.get(period) || { invoiceCount: 0, totalPaise: 0, paidPaise: 0 };
-    const usage = usageByPeriod.get(period) || { units: 0, billedPaise: 0 };
+  const history = periods.map((itemPeriod) => {
+    const invoiceTotals = invoicesByPeriod.get(itemPeriod) || { invoiceCount: 0, totalPaise: 0, paidPaise: 0 };
+    const usage = usageByPeriod.get(itemPeriod) || { units: 0, billedPaise: 0 };
     return {
-      period,
+      period: itemPeriod,
       invoiceCount: invoiceTotals.invoiceCount,
       totalPaise: invoiceTotals.totalPaise,
       paidPaise: invoiceTotals.paidPaise,
@@ -76,6 +108,17 @@ router.get("/summary", async (req, res) => {
     };
   });
   const current = history.at(-1);
+  const resourceBreakdown = resourceGroups.map((group) => ({
+    planName: group._id.planName,
+    unitLabel: group._id.unitLabel,
+    units: group.units,
+    billedPaise: group.billedPaise,
+  }));
+  const tierLimits = computeTierUtilization(
+    req.tenant?.planTier || "STARTER",
+    current.usageUnits,
+    current.usageBilledPaise
+  );
 
   return res.json({
     period: current.period,
@@ -83,6 +126,13 @@ router.get("/summary", async (req, res) => {
     activePlanCount,
     paymentCount,
     currentMonthUsage: { units: current.usageUnits, billedPaise: current.usageBilledPaise },
+    resourceBreakdown,
+    tierLimits,
+    tenantIsolation: {
+      mode: req.tenantDbMode || "same-cluster-isolated-database",
+      dbName: req.tenantDbName || "",
+      queryTimeMs,
+    },
     history,
   });
 });

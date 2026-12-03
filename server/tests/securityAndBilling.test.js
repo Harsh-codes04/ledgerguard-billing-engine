@@ -6,7 +6,9 @@ import {
   buildCanonicalRequestString,
   verifyRsaPayloadSignature,
 } from "../src/middleware/payloadSignatureMiddleware.js";
+import { computeTierUtilization } from "../src/routes/analytics.js";
 import { normalizeEncryptedEnvelope } from "../src/routes/customers.js";
+import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
 import { recordAuditEvent, verifyAuditChain } from "../src/services/auditService.js";
 
@@ -245,4 +247,73 @@ test("normalizeEncryptedEnvelope accepts valid AES-GCM envelopes and rejects mal
       blindIndex: "deadbeef",
     }
   );
+});
+
+test("executePaymentRollbackDemo rolls back invoice and ledger writes on mid-flight transaction abort", async () => {
+  const tenantId = new mongoose.Types.ObjectId();
+  const invoiceId = new mongoose.Types.ObjectId();
+  const invoiceState = { _id: invoiceId, tenantId, status: "sent", totalPaise: 50000 };
+  const ledgerRows = [];
+
+  const models = {
+    Invoice: {
+      async findOne({ _id }) {
+        return String(_id) === String(invoiceId) ? { ...invoiceState } : null;
+      },
+      async findOneAndUpdate(_filter, update) {
+        invoiceState.status = update.$set.status;
+        return { ...invoiceState };
+      },
+    },
+    LedgerEntry: {
+      async create(docs) {
+        ledgerRows.push(...docs);
+        return docs;
+      },
+      async exists({ invoiceId: targetId }) {
+        return ledgerRows.some((row) => String(row.invoiceId) === String(targetId));
+      },
+    },
+  };
+
+  const tenantConnection = {
+    async startSession() {
+      let snapshotStatus = null;
+      let snapshotLedgerLen = 0;
+      return {
+        async withTransaction(fn) {
+          snapshotStatus = invoiceState.status;
+          snapshotLedgerLen = ledgerRows.length;
+          try {
+            await fn();
+          } catch (error) {
+            invoiceState.status = snapshotStatus;
+            ledgerRows.length = snapshotLedgerLen;
+            throw error;
+          }
+        },
+        async endSession() {},
+      };
+    },
+  };
+
+  const result = await executePaymentRollbackDemo({
+    models,
+    tenantConnection,
+    tenantId: String(tenantId),
+    invoiceId: String(invoiceId),
+  });
+  assert.equal(result.rolledBack, true);
+  assert.equal(result.invoiceStatus, "sent");
+  assert.equal(result.ledgerEntryWritten, false);
+});
+
+test("computeTierUtilization calculates capped percentage utilization for workspace plan tiers", () => {
+  const starter = computeTierUtilization("STARTER", 25_000, 2_500_000);
+  assert.equal(starter.unitsUtilizationPct, 50);
+  assert.equal(starter.budgetUtilizationPct, 50);
+
+  const capped = computeTierUtilization("GROWTH", 999_999, 99_999_999);
+  assert.equal(capped.unitsUtilizationPct, 100);
+  assert.equal(capped.budgetUtilizationPct, 100);
 });

@@ -27,9 +27,11 @@
   - Add a monthly entry in **Customer Plan Subscriptions** and click **Run Monthly Cycle** to bill active subscriptions once per period.
   - Set a **Due** date and click **Generate Invoice**.
 
-### 4. Checkout Simulator, Transactional Payment Ledger & Real-Time Updates (Weeks 2–3)
-- Click **Mark Sent** on the draft invoice, then open **Checkout Sim** (Razorpay Sandbox Simulator) to preview customer checkout and settle the invoice using an `Idempotency-Key`, Redis mutex, and MongoDB transaction. *(Requires `REDIS_URL` and replica-set MongoDB.)*
-- Open **Overview** (`/`) to show the 6-month **Chart.js** stacked bar chart and live Socket.IO indicator, and **Payment Ledger** (`/payments`) to show immutable `PAYMENT_RECEIVED` entries.
+### 4. Checkout Simulator, Rollback State Resiliency & Real-Time Updates (Weeks 2–3)
+- Click **Mark Sent** on the draft invoice, then open **Checkout Sim** (Razorpay Sandbox Simulator).
+- First click **Simulate Mid-Flight Failure & ACID Rollback** to verify the UI handles and displays transaction rollback state (`Invoice remains "sent" with 0 ledger entries written`).
+- Then click **Simulate Payment** to settle the invoice using an `Idempotency-Key`, Redis mutex, and MongoDB transaction. *(Requires `REDIS_URL` and replica-set MongoDB.)*
+- Open **Overview** (`/`) to show the 6-month **Chart.js** stacked bar chart, **Active Resource Expenditures & Tier Limits** chart/progress bars, isolated DB latency badge, and live Socket.IO indicator, plus **Payment Ledger** (`/payments`).
 
 ### 5. RSA Payload Signing, Webhooks Simulator & Audit Hash Chain (Week 4)
 - Open **Webhooks** (`/webhooks`), register an endpoint, and click **Simulate Delivery** to inspect the HMAC-SHA256 `X-LedgerGuard-Signature` header and simulated payload.

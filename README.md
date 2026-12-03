@@ -165,9 +165,10 @@ Build the client application:
 ```powershell
 npm run build
 ```
-Verify backend isolation:
+Verify backend isolation and run performance/crypto benchmarks:
 ```powershell
 npm run verify:isolation --workspace server -- --allow-write
+npm run benchmark --workspace server
 ```
 
 ## Current Scope

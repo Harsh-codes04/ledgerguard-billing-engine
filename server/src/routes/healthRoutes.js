@@ -13,6 +13,7 @@ router.get("/", (_req, res) => {
     dbConnected: controlDbConnected,
     controlDbConnected,
     redisConfigured: Boolean(process.env.REDIS_URL),
+    payloadSignatureRequired: process.env.REQUIRE_PAYLOAD_SIGNATURE === "true",
     tenantConnectionPool: {
       activeConnections: poolStats.activeConnections,
       busyConnections: poolStats.busyConnections,

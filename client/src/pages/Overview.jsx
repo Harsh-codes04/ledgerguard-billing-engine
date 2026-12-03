@@ -17,6 +17,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { formatMoney } from "../format.js";
 
 const BillingHistoryChart = lazy(() => import("../components/BillingHistoryChart.jsx"));
+const ResourceBreakdownChart = lazy(() => import("../components/ResourceBreakdownChart.jsx"));
 
 function MetricCard({ label, value, subtext, icon: Icon, badge, tint = "jade" }) {
   const tintStyles = {
@@ -87,7 +88,13 @@ export default function Overview() {
   const now = new Date();
   const dashboardPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [summary, setSummary] = useState({ customers: [], plans: [], invoices: [] });
-  const [analytics, setAnalytics] = useState({ history: [], currentMonthUsage: { units: 0, billedPaise: 0 } });
+  const [analytics, setAnalytics] = useState({
+    history: [],
+    currentMonthUsage: { units: 0, billedPaise: 0 },
+    resourceBreakdown: [],
+    tierLimits: null,
+    tenantIsolation: null,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -193,6 +200,22 @@ export default function Overview() {
       },
     ],
   }), [analytics.history]);
+
+  const resourceChartData = useMemo(() => {
+    const rows = analytics.resourceBreakdown || [];
+    return {
+      labels: rows.map((row) => row.planName),
+      datasets: [
+        {
+          label: "Current Cycle Cost",
+          data: rows.map((row) => row.billedPaise || 0),
+          backgroundColor: "#1c8c64",
+          borderRadius: 6,
+          maxBarThickness: 24,
+        },
+      ],
+    };
+  }, [analytics.resourceBreakdown]);
 
   return (
     <div className="space-y-7 sm:space-y-8">
@@ -357,6 +380,95 @@ export default function Overview() {
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-ink-300">Active rate plans</span>
               <span className="font-mono font-bold text-ivory-100">{analytics.activePlanCount ?? summary.plans.length}</span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      {/* Active Resource Expenditures & Tier Limits */}
+      <section className="grid items-stretch gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(280px,0.75fr)]" aria-label="Active resource expenditures and limits">
+        <article className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ivory-200 pb-4">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+                Metered Cost Allocation
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold text-ink-950">
+                Active Resource Expenditures ({analytics.period || dashboardPeriod})
+              </h2>
+            </div>
+            {analytics.tenantIsolation?.dbName && (
+              <span className="rounded-full border border-jade-200 bg-jade-50 px-3 py-1 font-mono text-[10px] font-semibold text-jade-800">
+                DB: {analytics.tenantIsolation.dbName} · {analytics.tenantIsolation.queryTimeMs} ms
+              </span>
+            )}
+          </div>
+
+          {loading ? (
+            <div className="grid h-44 place-items-center text-sm text-ink-500">Loading resource expenditures…</div>
+          ) : analytics.resourceBreakdown?.length ? (
+            <div className="h-44 pt-4" aria-label="Chart of current period cost by metered plan">
+              <Suspense fallback={<div className="grid h-full place-items-center text-xs text-ink-500">Loading chart…</div>}>
+                <ResourceBreakdownChart data={resourceChartData} />
+              </Suspense>
+            </div>
+          ) : (
+            <div className="grid h-44 place-items-center text-sm text-ink-500">
+              No metered usage recorded for {analytics.period || dashboardPeriod} yet.
+            </div>
+          )}
+        </article>
+
+        <article className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card flex flex-col justify-between space-y-5">
+          <div className="border-b border-ivory-200 pb-4 flex items-center justify-between gap-2">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+                Quota &amp; Expenditure Guardrails
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold text-ink-950">
+                {analytics.tierLimits?.label || "Workspace Limits"}
+              </h2>
+            </div>
+            <span className="rounded-full border border-champagne-300 bg-champagne-50 px-2.5 py-0.5 text-[10px] font-bold uppercase text-champagne-800">
+              {analytics.tierLimits?.planTier || tenant?.planTier || "STARTER"}
+            </span>
+          </div>
+
+          <div className="space-y-4">
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1.5">
+                <span className="font-semibold text-ink-700">Monthly Expenditure Limit</span>
+                <span className="font-mono font-bold text-ink-950">
+                  {formatMoney(analytics.tierLimits?.budgetUsedPaise || 0)} / {formatMoney(analytics.tierLimits?.monthlyBudgetPaise || 5000000)}
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-ivory-200">
+                <div
+                  className="h-full rounded-full bg-jade-600 transition-all duration-300"
+                  style={{ width: `${analytics.tierLimits?.budgetUtilizationPct || 0}%` }}
+                />
+              </div>
+              <p className="mt-1 text-[11px] text-ink-500">
+                {analytics.tierLimits?.budgetUtilizationPct || 0}% of monthly spend tier threshold utilized
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1.5">
+                <span className="font-semibold text-ink-700">Metered Units Quota</span>
+                <span className="font-mono font-bold text-ink-950">
+                  {(analytics.tierLimits?.unitsUsed || 0).toLocaleString()} / {(analytics.tierLimits?.monthlyUnitsLimit || 50000).toLocaleString()}
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-ivory-200">
+                <div
+                  className="h-full rounded-full bg-champagne-500 transition-all duration-300"
+                  style={{ width: `${analytics.tierLimits?.unitsUtilizationPct || 0}%` }}
+                />
+              </div>
+              <p className="mt-1 text-[11px] text-ink-500">
+                {analytics.tierLimits?.unitsUtilizationPct || 0}% of active cycle unit quota
+              </p>
             </div>
           </div>
         </article>
