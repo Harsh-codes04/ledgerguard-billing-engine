@@ -75,7 +75,7 @@ export default function Layout() {
       <aside
         className={`${
           mobileNavOpen ? "fixed" : "hidden"
-        } inset-y-0 left-0 z-50 flex h-screen w-72 shrink-0 flex-col bg-forest-900 text-ivory-100 border-r border-forest-800 shadow-2xl lg:sticky lg:top-0 lg:z-auto lg:flex lg:w-64`}
+        } inset-y-0 left-0 z-50 flex h-screen w-72 shrink-0 flex-col bg-forest-900 text-ivory-100 border-r border-forest-800 shadow-2xl lg:sticky lg:top-0 lg:z-auto lg:flex lg:w-64 print:hidden`}
       >
         {/* Brand header */}
         <div className="flex h-20 items-center justify-between border-b border-forest-800/80 px-6">
@@ -191,7 +191,7 @@ export default function Layout() {
       {/* Main Workspace Frame */}
       <div className="min-w-0 flex-1 flex flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-30 flex min-h-[72px] items-center justify-between gap-4 border-b border-ivory-300 bg-ivory-50/90 px-4 backdrop-blur-md sm:px-7 lg:px-8">
+        <header className="sticky top-0 z-30 flex min-h-[72px] items-center justify-between gap-4 border-b border-ivory-300 bg-ivory-50/90 px-4 backdrop-blur-md sm:px-7 lg:px-8 print:hidden">
           <div className="flex items-center gap-3">
             <button
               className="rounded-xl border border-ivory-300 bg-white p-2 text-ink-600 hover:bg-ivory-200 lg:hidden transition"

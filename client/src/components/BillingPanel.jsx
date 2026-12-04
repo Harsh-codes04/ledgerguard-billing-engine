@@ -31,6 +31,7 @@ import { apiRequest } from "../api.js";
 import { useVault } from "../context/VaultContext.jsx";
 import { computeCommitment } from "../crypto/zkVault.js";
 import { formatMoney } from "../format.js";
+import InvoiceStatementModal from "./InvoiceStatementModal.jsx";
 
 function currentPeriod() {
   const now = new Date();
@@ -143,6 +144,7 @@ export default function BillingPanel({
   const [decryptedCustomers, setDecryptedCustomers] = useState({});
   const [decryptedInvoices, setDecryptedInvoices] = useState({});
   const [checkoutInvoice, setCheckoutInvoice] = useState(null);
+  const [statementInvoice, setStatementInvoice] = useState(null);
   const [checkoutMethod, setCheckoutMethod] = useState("upi");
   const [rollbackState, setRollbackState] = useState(null);
   const [error, setError] = useState("");
@@ -1363,6 +1365,15 @@ export default function BillingPanel({
                         {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() => setStatementInvoice(invoice)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-ivory-300 bg-white px-2.5 py-1 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition"
+                      >
+                        <ReceiptText size={13} />
+                        <span>Statement</span>
+                      </button>
+
                       {/* Advance status action button */}
                       {invoice.status === "sent" && (
                         <button
@@ -1587,6 +1598,13 @@ export default function BillingPanel({
             </div>
           </section>
         </div>
+      )}
+
+      {statementInvoice && (
+        <InvoiceStatementModal
+          invoice={statementInvoice}
+          onClose={() => setStatementInvoice(null)}
+        />
       )}
     </section>
   );

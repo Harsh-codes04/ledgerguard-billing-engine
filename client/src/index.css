@@ -82,3 +82,9 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #cfc5b0;
 }
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+}

@@ -49,12 +49,78 @@ export function parseDueDate(dueDateInput) {
   return Number.isNaN(parsed.getTime()) ? "invalid" : parsed;
 }
 
+export function buildInvoiceStatement({ invoice, customer = null, tenant = null, ledgerEntry = null, now = new Date() }) {
+  const isOverdue = Boolean(
+    invoice.status === "sent" &&
+    invoice.dueDate &&
+    new Date(invoice.dueDate).getTime() < now.getTime()
+  );
+  return {
+    invoiceId: String(invoice._id),
+    statementNumber: `LG-${invoice.period.replace("-", "")}-${String(invoice._id).slice(-6).toUpperCase()}`,
+    workspaceName: tenant?.name || "Workspace",
+    workspaceTier: tenant?.planTier || "STARTER",
+    period: invoice.period,
+    status: invoice.status,
+    isOverdue,
+    createdAt: invoice.createdAt || null,
+    sentAt: invoice.sentAt || null,
+    dueDate: invoice.dueDate || null,
+    customer: {
+      id: String(invoice.customerId),
+      name: invoice.customerNameSnapshot,
+      email: customer?.encryptedEnvelope ? "" : (customer?.email || ""),
+      encrypted: Boolean(invoice.encryptedEnvelope?.ciphertextBase64 || customer?.encryptedEnvelope?.ciphertextBase64),
+    },
+    lineItems: invoice.lineItems || [],
+    totalPaise: invoice.totalPaise,
+    amountCommitment: invoice.amountCommitment || "",
+    paymentReceipt: ledgerEntry
+      ? {
+          ledgerEntryId: String(ledgerEntry._id),
+          eventType: ledgerEntry.eventType,
+          amountPaise: ledgerEntry.amountPaise,
+          recordedAt: ledgerEntry.recordedAt,
+        }
+      : null,
+  };
+}
+
 router.get("/", async (req, res) => {
   const { Invoice } = req.models;
   const invoices = await Invoice.find({ tenantId: req.user.tenantId })
     .sort({ createdAt: -1 })
     .select("customerId customerNameSnapshot period lineItems totalPaise status sentAt dueDate encryptedEnvelope amountCommitment createdAt");
   return res.json({ invoices });
+});
+
+router.get("/:invoiceId/statement", async (req, res) => {
+  const { Invoice, Customer, LedgerEntry } = req.models;
+  const { invoiceId } = req.params;
+  if (!mongoose.isValidObjectId(invoiceId)) {
+    return res.status(404).json({ message: "Invoice was not found in this workspace." });
+  }
+
+  const tenantId = req.user.tenantId;
+  const invoice = await Invoice.findOne({ _id: invoiceId, tenantId });
+  if (!invoice) {
+    return res.status(404).json({ message: "Invoice was not found in this workspace." });
+  }
+
+  const [customer, ledgerEntry] = await Promise.all([
+    Customer.findOne({ _id: invoice.customerId, tenantId }).select("name email encryptedEnvelope"),
+    LedgerEntry.findOne({ tenantId, invoiceId: invoice._id, eventType: "PAYMENT_RECEIVED" })
+      .select("_id eventType amountPaise recordedAt"),
+  ]);
+
+  return res.json({
+    statement: buildInvoiceStatement({
+      invoice,
+      customer,
+      tenant: req.tenant,
+      ledgerEntry,
+    }),
+  });
 });
 
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {

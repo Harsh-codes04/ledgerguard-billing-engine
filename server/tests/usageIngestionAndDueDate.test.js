@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import mongoose from "mongoose";
-import { defaultDueDate, parseDueDate } from "../src/routes/invoices.js";
+import { buildInvoiceStatement, defaultDueDate, parseDueDate } from "../src/routes/invoices.js";
 import { ingestUsageEvent } from "../src/routes/usage.js";
 
 function createInMemoryBillingModels() {
@@ -221,4 +221,55 @@ test("invoice due date helpers parse YYYY-MM-DD, reject invalid dates, and defau
 
   const valid = parseDueDate("2026-12-25");
   assert.equal(valid.toISOString(), "2026-12-25T23:59:59.999Z");
+});
+
+test("buildInvoiceStatement formats statement number, overdue state, ZK masking, and payment receipt", () => {
+  const invoiceId = new mongoose.Types.ObjectId("675000000000000000abcdef");
+  const customerId = new mongoose.Types.ObjectId();
+  const ledgerId = new mongoose.Types.ObjectId();
+
+  const overdueStmt = buildInvoiceStatement({
+    invoice: {
+      _id: invoiceId,
+      customerId,
+      customerNameSnapshot: "Encrypted Customer",
+      period: "2026-11",
+      status: "sent",
+      dueDate: new Date("2026-11-20T23:59:59.999Z"),
+      lineItems: [{ description: "API Calls", quantity: 10, unitLabel: "1k", unitPricePaise: 5000, lineTotalPaise: 50000 }],
+      totalPaise: 50000,
+      encryptedEnvelope: { version: 1, ciphertextBase64: "abc", ivBase64: "xyz" },
+      amountCommitment: "a".repeat(64),
+    },
+    customer: { _id: customerId, name: "Encrypted Customer", email: "ignored@example.com", encryptedEnvelope: { ciphertextBase64: "abc" } },
+    tenant: { name: "Gift Shop", planTier: "GROWTH" },
+    now: new Date("2026-12-05T00:00:00.000Z"),
+  });
+
+  assert.equal(overdueStmt.statementNumber, "LG-202611-ABCDEF");
+  assert.equal(overdueStmt.isOverdue, true);
+  assert.equal(overdueStmt.customer.encrypted, true);
+  assert.equal(overdueStmt.customer.email, "");
+  assert.equal(overdueStmt.paymentReceipt, null);
+
+  const paidStmt = buildInvoiceStatement({
+    invoice: {
+      _id: invoiceId,
+      customerId,
+      customerNameSnapshot: "Northstar Coffee",
+      period: "2026-11",
+      status: "paid",
+      dueDate: new Date("2026-11-20T23:59:59.999Z"),
+      lineItems: [],
+      totalPaise: 50000,
+    },
+    customer: { _id: customerId, name: "Northstar Coffee", email: "billing@northstar.example" },
+    tenant: { name: "Gift Shop", planTier: "STARTER" },
+    ledgerEntry: { _id: ledgerId, eventType: "PAYMENT_RECEIVED", amountPaise: 50000, recordedAt: new Date("2026-11-18T10:00:00.000Z") },
+    now: new Date("2026-12-05T00:00:00.000Z"),
+  });
+
+  assert.equal(paidStmt.isOverdue, false);
+  assert.equal(paidStmt.customer.email, "billing@northstar.example");
+  assert.equal(paidStmt.paymentReceipt.ledgerEntryId, String(ledgerId));
 });
