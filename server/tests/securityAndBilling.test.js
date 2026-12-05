@@ -7,7 +7,7 @@ import {
   verifyRsaPayloadSignature,
 } from "../src/middleware/payloadSignatureMiddleware.js";
 import { computeTierUtilization } from "../src/routes/analytics.js";
-import { normalizeEncryptedEnvelope } from "../src/routes/customers.js";
+import { buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { togglePlanActive } from "../src/routes/plans.js";
 import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
@@ -351,6 +351,29 @@ test("togglePlanActive archives and reactivates tenant-scoped plans and validate
 
   await assert.rejects(
     () => togglePlanActive({ Plan, tenantId: String(tenantId), planId: String(planId), active: "invalid" }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("buildCustomerPayload validates plaintext updates and enforces server blindness for ZK envelopes", () => {
+  const plain = buildCustomerPayload({ name: "  Hyperion Ltd ", email: " BILLING@Hyperion.com " });
+  assert.deepEqual(plain, {
+    name: "Hyperion Ltd",
+    email: "billing@hyperion.com",
+    encryptedEnvelope: null,
+  });
+
+  const zk = buildCustomerPayload({
+    name: "Encrypted Customer",
+    email: "should-be-cleared@example.com",
+    encryptedEnvelope: { version: 1, ciphertextBase64: "cipher==", ivBase64: "iv==", blindIndex: "idx" },
+  });
+  assert.equal(zk.name, "Encrypted Customer");
+  assert.equal(zk.email, "");
+  assert.equal(zk.encryptedEnvelope.blindIndex, "idx");
+
+  assert.throws(
+    () => buildCustomerPayload({ name: "Test", email: "not-an-email" }),
     (err) => err.statusCode === 400
   );
 });

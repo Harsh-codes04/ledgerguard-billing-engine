@@ -27,6 +27,33 @@ export function normalizeEncryptedEnvelope(envelope) {
   };
 }
 
+export function buildCustomerPayload(body = {}) {
+  const envelope = normalizeEncryptedEnvelope(body.encryptedEnvelope);
+  if (envelope === "invalid") {
+    const error = new Error("Encrypted customer envelope is malformed.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const name = envelope
+    ? String(body.name || "Encrypted Customer").trim() || "Encrypted Customer"
+    : String(body.name || "").trim();
+  const email = envelope ? "" : String(body.email || "").trim().toLowerCase();
+
+  if (!name || name.length > 120) {
+    const error = new Error("Enter a customer name within 120 characters.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (email && (email.length > 254 || !/^\S+@\S+\.\S+$/.test(email))) {
+    const error = new Error("Enter a valid email or leave the field blank.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return { name, email, encryptedEnvelope: envelope };
+}
+
 router.get("/", async (req, res) => {
   const { Customer } = req.models;
   const customers = await Customer.find({ tenantId: req.user.tenantId })
@@ -37,40 +64,67 @@ router.get("/", async (req, res) => {
 
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
   const { Customer, AuditEvent } = req.models;
-  const envelope = normalizeEncryptedEnvelope(req.body.encryptedEnvelope);
-  if (envelope === "invalid") {
-    return res.status(400).json({ message: "Encrypted customer envelope is malformed." });
-  }
-
-  const name = envelope
-    ? String(req.body.name || "Encrypted Customer").trim() || "Encrypted Customer"
-    : String(req.body.name || "").trim();
-  const email = envelope ? "" : String(req.body.email || "").trim().toLowerCase();
-
-  if (!name) {
-    return res.status(400).json({ message: "Enter a customer name." });
-  }
-  if (email && !/^\S+@\S+\.\S+$/.test(email)) {
-    return res.status(400).json({ message: "Enter a valid email or leave the field blank." });
+  let fields;
+  try {
+    fields = buildCustomerPayload(req.body);
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
   }
 
   const customer = await Customer.create({
     tenantId: req.user.tenantId,
-    name,
-    email,
-    encryptedEnvelope: envelope,
+    ...fields,
   });
 
   await recordAuditEvent({
     AuditEvent,
     req,
-    action: envelope ? "CUSTOMER_CREATED_ZK" : "CUSTOMER_CREATED",
+    action: fields.encryptedEnvelope ? "CUSTOMER_CREATED_ZK" : "CUSTOMER_CREATED",
     resource: "customers",
     resourceId: customer._id,
-    payload: envelope ? { encrypted: true, blindIndex: envelope.blindIndex } : { name, email },
+    payload: fields.encryptedEnvelope
+      ? { encrypted: true, blindIndex: fields.encryptedEnvelope.blindIndex }
+      : { name: fields.name, email: fields.email },
   });
   publishWorkspaceUpdate(req.tenantId, { resource: "customers", action: "created" });
   return res.status(201).json({ customer });
+});
+
+router.patch("/:customerId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Customer, AuditEvent } = req.models;
+  const { customerId } = req.params;
+  if (!mongoose.isValidObjectId(customerId)) {
+    return res.status(404).json({ message: "Customer was not found in this workspace." });
+  }
+
+  let fields;
+  try {
+    fields = buildCustomerPayload(req.body);
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
+  }
+
+  const customer = await Customer.findOneAndUpdate(
+    { _id: customerId, tenantId: req.user.tenantId },
+    { $set: fields },
+    { new: true, runValidators: true }
+  ).select("name email encryptedEnvelope createdAt");
+  if (!customer) {
+    return res.status(404).json({ message: "Customer was not found in this workspace." });
+  }
+
+  await recordAuditEvent({
+    AuditEvent,
+    req,
+    action: fields.encryptedEnvelope ? "CUSTOMER_UPDATED_ZK" : "CUSTOMER_UPDATED",
+    resource: "customers",
+    resourceId: customer._id,
+    payload: fields.encryptedEnvelope
+      ? { encrypted: true, blindIndex: fields.encryptedEnvelope.blindIndex }
+      : { name: fields.name, email: fields.email },
+  });
+  publishWorkspaceUpdate(req.tenantId, { resource: "customers", action: "updated" });
+  return res.json({ customer });
 });
 
 router.delete("/:customerId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {

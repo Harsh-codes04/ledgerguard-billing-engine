@@ -5,6 +5,7 @@ import {
   Check,
   LockKeyhole,
   Mail,
+  Pencil,
   Plus,
   Search,
   ShieldCheck,
@@ -27,6 +28,8 @@ export default function CustomersPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [customerToDelete, setCustomerToDelete] = useState(null);
+  const [customerToEdit, setCustomerToEdit] = useState(null);
+  const [editFields, setEditFields] = useState({ name: "", email: "" });
   const [deletingId, setDeletingId] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -110,30 +113,35 @@ export default function CustomersPage() {
     return resolvedCustomers.filter((c) => Boolean(c.displayEmail)).length;
   }, [resolvedCustomers]);
 
+  async function buildCustomerRequestPayload(rawName, rawEmail) {
+    const cleanName = rawName.trim();
+    const cleanEmail = rawEmail.trim().toLowerCase();
+    if (!isUnlocked) {
+      return { cleanName, payload: { name: cleanName, email: cleanEmail } };
+    }
+    const encrypted = await encrypt({ name: cleanName, email: cleanEmail });
+    const hmacIndex = await blindIndex(cleanEmail || cleanName);
+    return {
+      cleanName,
+      payload: {
+        name: "Encrypted Customer",
+        email: "",
+        encryptedEnvelope: {
+          version: 1,
+          ciphertextBase64: encrypted.ciphertextBase64,
+          ivBase64: encrypted.ivBase64,
+          blindIndex: hmacIndex,
+        },
+      },
+    };
+  }
+
   async function addCustomer(event) {
     event.preventDefault();
     setNotice(null);
     setSaving(true);
     try {
-      const cleanName = fields.name.trim();
-      const cleanEmail = fields.email.trim().toLowerCase();
-      let payload = { name: cleanName, email: cleanEmail };
-
-      if (isUnlocked) {
-        const encrypted = await encrypt({ name: cleanName, email: cleanEmail });
-        const hmacIndex = await blindIndex(cleanEmail || cleanName);
-        payload = {
-          name: "Encrypted Customer",
-          email: "",
-          encryptedEnvelope: {
-            version: 1,
-            ciphertextBase64: encrypted.ciphertextBase64,
-            ivBase64: encrypted.ivBase64,
-            blindIndex: hmacIndex,
-          },
-        };
-      }
-
+      const { cleanName, payload } = await buildCustomerRequestPayload(fields.name, fields.email);
       const data = await apiRequest("/api/customers", {
         method: "POST",
         body: payload,
@@ -147,6 +155,44 @@ export default function CustomersPage() {
         text: isUnlocked
           ? `“${cleanName}” was encrypted in your browser and saved cleanly.`
           : `“${data.customer.name}” was successfully added to your workspace.`,
+      });
+    } catch (error) {
+      setNotice({ type: "error", text: error.message });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openEditModal(customer) {
+    setCustomerToEdit(customer);
+    setEditFields({
+      name: customer.hasEnvelope ? (customer.isDecrypted ? customer.displayName : "") : customer.name,
+      email: customer.displayEmail || "",
+    });
+  }
+
+  async function saveCustomerEdit(event) {
+    event.preventDefault();
+    if (!customerToEdit) return;
+    setNotice(null);
+    setSaving(true);
+    try {
+      const { cleanName, payload } = await buildCustomerRequestPayload(editFields.name, editFields.email);
+      const data = await apiRequest(`/api/customers/${customerToEdit._id}`, {
+        method: "PATCH",
+        body: payload,
+      });
+      setCustomers((current) =>
+        current
+          .map((item) => (item._id === customerToEdit._id ? data.customer : item))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      );
+      setCustomerToEdit(null);
+      setNotice({
+        type: "success",
+        text: isUnlocked
+          ? `“${cleanName}” was updated and encrypted with your browser vault.`
+          : `Updated “${data.customer.name}”.`,
       });
     } catch (error) {
       setNotice({ type: "error", text: error.message });
@@ -404,10 +450,26 @@ export default function CustomersPage() {
 
                     <div className="flex items-center gap-2">
                       <button
+                        className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-jade-50 hover:text-jade-700 disabled:cursor-not-allowed disabled:opacity-40"
+                        type="button"
+                        disabled={customer.hasEnvelope && !customer.isDecrypted}
+                        onClick={() => openEditModal(customer)}
+                        aria-label={`Edit customer ${customer.displayName}`}
+                        title={
+                          customer.hasEnvelope && !customer.isDecrypted
+                            ? "Unlock Vault to edit encrypted customer"
+                            : isUnlocked && !customer.hasEnvelope
+                            ? "Edit & encrypt with Vault"
+                            : "Edit customer"
+                        }
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
                         className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-rose-50 hover:text-rose-600 focus-visible:ring-2 focus-visible:ring-rose-500/20"
                         type="button"
                         onClick={() => setCustomerToDelete(customer)}
-                        aria-label={`Remove customer ${customer.name}`}
+                        aria-label={`Remove customer ${customer.displayName}`}
                         title="Remove customer"
                       >
                         <Trash2 size={15} />
@@ -443,6 +505,72 @@ export default function CustomersPage() {
           )}
         </section>
       </section>
+
+      {/* Edit Customer Modal */}
+      {customerToEdit && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-forest-950/60 backdrop-blur-sm"
+            onClick={() => setCustomerToEdit(null)}
+          />
+          <form
+            onSubmit={saveCustomerEdit}
+            className="relative w-full max-w-md space-y-4 rounded-2xl border border-ivory-300 bg-white p-6 shadow-modal"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-ink-950">
+                Edit Customer Profile
+              </h3>
+              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${isUnlocked ? "bg-jade-50 text-jade-800 border border-jade-200" : "bg-ivory-200 text-ink-600"}`}>
+                {isUnlocked ? "ZK Encrypted Save" : "Plaintext Save"}
+              </span>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-ink-600" htmlFor="edit-customer-name">
+                Customer Name
+              </label>
+              <input
+                id="edit-customer-name"
+                value={editFields.name}
+                onChange={(e) => setEditFields({ ...editFields, name: e.target.value })}
+                maxLength="120"
+                required
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2 text-sm outline-none focus:border-jade-600 focus:bg-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-ink-600" htmlFor="edit-customer-email">
+                Billing Email
+              </label>
+              <input
+                id="edit-customer-email"
+                type="email"
+                value={editFields.email}
+                onChange={(e) => setEditFields({ ...editFields, email: e.target.value })}
+                maxLength="254"
+                placeholder="billing@company.com"
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2 text-sm outline-none focus:border-jade-600 focus:bg-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setCustomerToEdit(null)}
+                className="rounded-xl border border-ivory-300 px-3.5 py-2 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving || !editFields.name.trim()}
+                className="rounded-xl bg-forest-900 hover:bg-forest-850 px-4 py-2 text-xs font-bold text-ivory-100 transition disabled:opacity-60"
+              >
+                {saving ? "Saving…" : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Delete Confirmation Modal */}
       {customerToDelete && (
