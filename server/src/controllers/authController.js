@@ -6,8 +6,10 @@ import { getJwtPrivateKey, JWT_AUDIENCE, JWT_ISSUER } from "../config/jwtKeys.js
 import SigningKey from "../models/SigningKey.js";
 import Tenant from "../models/Tenant.js";
 import User from "../models/User.js";
+import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
 
 const ROLE_NAMES = new Set(["OrgAdmin", "BillingManager", "Auditor"]);
+const PLAN_TIERS = new Set(["STARTER", "GROWTH", "ENTERPRISE"]);
 
 function tokenExpiry() {
   return process.env.JWT_EXPIRES_IN || "7d";
@@ -256,4 +258,23 @@ export async function registerSigningKey(req, res) {
   );
 
   return res.status(201).json({ registered: true, keyId, expiresAt });
+}
+
+export async function updateWorkspaceTier(req, res) {
+  const planTier = String(req.body.planTier || "").trim().toUpperCase();
+  if (!PLAN_TIERS.has(planTier)) {
+    return res.status(400).json({ message: "Choose STARTER, GROWTH, or ENTERPRISE." });
+  }
+
+  const tenant = await Tenant.findOneAndUpdate(
+    { _id: req.tenantId, isActive: true },
+    { $set: { planTier } },
+    { new: true, runValidators: true }
+  );
+  if (!tenant) {
+    return res.status(404).json({ message: "Workspace was not found." });
+  }
+
+  publishWorkspaceUpdate(req.tenantId, { resource: "workspace", action: "tier-updated" });
+  return res.json({ tenant: publicTenant(tenant) });
 }

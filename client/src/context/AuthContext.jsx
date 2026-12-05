@@ -90,6 +90,15 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const updateWorkspaceTier = useCallback(async (planTier) => {
+    const data = await apiRequest("/auth/workspace-tier", {
+      method: "PATCH",
+      body: { planTier },
+    });
+    if (data?.tenant) setTenant(data.tenant);
+    return data.tenant;
+  }, []);
+
   const value = useMemo(() => ({
     user,
     tenant,
@@ -100,7 +109,8 @@ export function AuthProvider({ children }) {
     login,
     registerTenant,
     logout,
-  }), [user, tenant, loading, sessionError, workspaceSocket, realtimeStatus, login, registerTenant, logout]);
+    updateWorkspaceTier,
+  }), [user, tenant, loading, sessionError, workspaceSocket, realtimeStatus, login, registerTenant, logout, updateWorkspaceTier]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

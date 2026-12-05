@@ -1,14 +1,18 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
   BarChart3,
   Boxes,
   Check,
+  Database,
+  Lock,
   Plus,
   ReceiptText,
   RefreshCw,
+  ShieldCheck,
   UsersRound,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -84,7 +88,7 @@ function StatusBadge({ status }) {
 }
 
 export default function Overview() {
-  const { tenant, workspaceSocket, realtimeStatus } = useAuth();
+  const { user, tenant, workspaceSocket, realtimeStatus, updateWorkspaceTier } = useAuth();
   const now = new Date();
   const dashboardPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [summary, setSummary] = useState({ customers: [], plans: [], invoices: [] });
@@ -95,6 +99,8 @@ export default function Overview() {
     tierLimits: null,
     tenantIsolation: null,
   });
+  const [health, setHealth] = useState(null);
+  const [tierBusy, setTierBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -107,14 +113,16 @@ export default function Overview() {
       apiRequest("/api/plans", { signal: controller.signal }),
       apiRequest("/api/invoices", { signal: controller.signal }),
       apiRequest(`/api/analytics/summary?period=${dashboardPeriod}`, { signal: controller.signal }),
+      apiRequest("/api/health", { signal: controller.signal }).catch(() => null),
     ])
-      .then(([customers, plans, invoices, analyticsSummary]) => {
+      .then(([customers, plans, invoices, analyticsSummary, healthData]) => {
         setSummary({
           customers: customers.customers || [],
           plans: plans.plans || [],
           invoices: invoices.invoices || [],
         });
         setAnalytics(analyticsSummary);
+        if (healthData) setHealth(healthData);
         setError("");
       })
       .catch((requestError) => {
@@ -123,6 +131,20 @@ export default function Overview() {
       .finally(() => setLoading(false));
     return () => controller.abort();
   }, [refreshKey, dashboardPeriod]);
+
+  async function handleTierChange(nextTier) {
+    if (!nextTier || nextTier === tenant?.planTier) return;
+    setTierBusy(true);
+    setError("");
+    try {
+      await updateWorkspaceTier(nextTier);
+      setRefreshKey((key) => key + 1);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setTierBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!workspaceSocket) return undefined;
@@ -420,7 +442,7 @@ export default function Overview() {
         </article>
 
         <article className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card flex flex-col justify-between space-y-5">
-          <div className="border-b border-ivory-200 pb-4 flex items-center justify-between gap-2">
+          <div className="border-b border-ivory-200 pb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
                 Quota &amp; Expenditure Guardrails
@@ -429,12 +451,34 @@ export default function Overview() {
                 {analytics.tierLimits?.label || "Workspace Limits"}
               </h2>
             </div>
-            <span className="rounded-full border border-champagne-300 bg-champagne-50 px-2.5 py-0.5 text-[10px] font-bold uppercase text-champagne-800">
-              {analytics.tierLimits?.planTier || tenant?.planTier || "STARTER"}
-            </span>
+            {user?.role === "OrgAdmin" ? (
+              <select
+                aria-label="Workspace plan tier"
+                disabled={tierBusy}
+                value={analytics.tierLimits?.planTier || tenant?.planTier || "STARTER"}
+                onChange={(event) => handleTierChange(event.target.value)}
+                className="rounded-xl border border-champagne-300 bg-champagne-50 px-2.5 py-1 text-[11px] font-bold uppercase text-champagne-900 outline-none focus:border-jade-600 disabled:opacity-60"
+              >
+                <option value="STARTER">STARTER</option>
+                <option value="GROWTH">GROWTH</option>
+                <option value="ENTERPRISE">ENTERPRISE</option>
+              </select>
+            ) : (
+              <span className="rounded-full border border-champagne-300 bg-champagne-50 px-2.5 py-0.5 text-[10px] font-bold uppercase text-champagne-800">
+                {analytics.tierLimits?.planTier || tenant?.planTier || "STARTER"}
+              </span>
+            )}
           </div>
 
           <div className="space-y-4">
+            {((analytics.tierLimits?.budgetUtilizationPct || 0) >= 80 || (analytics.tierLimits?.unitsUtilizationPct || 0) >= 80) && (
+              <div className="flex items-start gap-2 rounded-xl border border-champagne-300 bg-champagne-50 p-3 text-xs text-champagne-900">
+                <AlertTriangle size={15} className="mt-0.5 shrink-0 text-champagne-700" />
+                <span>
+                  Workspace utilization is above 80% of the active tier threshold. Consider upgrading the plan tier above.
+                </span>
+              </div>
+            )}
             <div>
               <div className="flex items-center justify-between text-xs mb-1.5">
                 <span className="font-semibold text-ink-700">Monthly Expenditure Limit</span>
@@ -470,6 +514,54 @@ export default function Overview() {
                 {analytics.tierLimits?.unitsUtilizationPct || 0}% of active cycle unit quota
               </p>
             </div>
+          </div>
+        </article>
+      </section>
+
+      {/* Workspace Isolation & Cryptographic Posture Strip */}
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Workspace isolation and security posture">
+        <article className="flex items-center gap-3 rounded-2xl border border-ivory-300 bg-white px-4 py-3.5 shadow-card">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-jade-200 bg-jade-50 text-jade-700">
+            <Database size={16} />
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Tenant DB Pool</p>
+            <p className="truncate font-mono text-xs font-bold text-ink-950">
+              {analytics.tenantIsolation?.mode === "dedicated-cluster" ? "Dedicated Cluster" : "Isolated DB"} · {health?.tenantConnectionPool ? `${health.tenantConnectionPool.activeConnections}/${health.tenantConnectionPool.maximumConnections}` : "Active"}
+            </p>
+          </div>
+        </article>
+        <article className="flex items-center gap-3 rounded-2xl border border-ivory-300 bg-white px-4 py-3.5 shadow-card">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-jade-200 bg-jade-50 text-jade-700">
+            <ShieldCheck size={16} />
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Session &amp; Payload Auth</p>
+            <p className="truncate font-mono text-xs font-bold text-ink-950">
+              RS256 JWT · RSA-256 {health?.payloadSignatureRequired ? "Strict" : "Signed"}
+            </p>
+          </div>
+        </article>
+        <article className="flex items-center gap-3 rounded-2xl border border-ivory-300 bg-white px-4 py-3.5 shadow-card">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-champagne-200 bg-champagne-50 text-champagne-700">
+            <Lock size={16} />
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Redis Settlement Lock</p>
+            <p className="truncate font-mono text-xs font-bold text-ink-950">
+              {health ? (health.redisConfigured ? "Connected / Configured" : "Setup Needed (REDIS_URL)") : "Checking…"}
+            </p>
+          </div>
+        </article>
+        <article className="flex items-center gap-3 rounded-2xl border border-ivory-300 bg-white px-4 py-3.5 shadow-card">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-ivory-300 bg-ivory-100 text-ink-700">
+            <BarChart3 size={16} />
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-ink-500">Analytics Query Latency</p>
+            <p className="truncate font-mono text-xs font-bold text-ink-950">
+              {analytics.tenantIsolation?.queryTimeMs !== undefined ? `${analytics.tenantIsolation.queryTimeMs} ms` : "…"}
+            </p>
           </div>
         </article>
       </section>

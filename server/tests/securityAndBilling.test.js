@@ -9,6 +9,7 @@ import {
 import { computeTierUtilization } from "../src/routes/analytics.js";
 import { normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
+import { togglePlanActive } from "../src/routes/plans.js";
 import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
 import { recordAuditEvent, verifyAuditChain } from "../src/services/auditService.js";
 
@@ -316,4 +317,40 @@ test("computeTierUtilization calculates capped percentage utilization for worksp
   const capped = computeTierUtilization("GROWTH", 999_999, 99_999_999);
   assert.equal(capped.unitsUtilizationPct, 100);
   assert.equal(capped.budgetUtilizationPct, 100);
+});
+
+test("togglePlanActive archives and reactivates tenant-scoped plans and validates inputs", async () => {
+  const tenantId = new mongoose.Types.ObjectId();
+  const planId = new mongoose.Types.ObjectId();
+  const storedPlan = { _id: planId, tenantId, name: "Storage GB", unitLabel: "GB", unitPricePaise: 1800, active: true };
+
+  const Plan = {
+    findOneAndUpdate(filter, update) {
+      return {
+        async select() {
+          if (String(filter._id) !== String(storedPlan._id) || String(filter.tenantId) !== String(storedPlan.tenantId)) {
+            return null;
+          }
+          storedPlan.active = update.$set.active;
+          return { ...storedPlan };
+        },
+      };
+    },
+  };
+
+  const archived = await togglePlanActive({ Plan, tenantId: String(tenantId), planId: String(planId), active: false });
+  assert.equal(archived.active, false);
+
+  const restored = await togglePlanActive({ Plan, tenantId: String(tenantId), planId: String(planId), active: true });
+  assert.equal(restored.active, true);
+
+  await assert.rejects(
+    () => togglePlanActive({ Plan, tenantId: String(new mongoose.Types.ObjectId()), planId: String(planId), active: false }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => togglePlanActive({ Plan, tenantId: String(tenantId), planId: String(planId), active: "invalid" }),
+    (err) => err.statusCode === 400
+  );
 });

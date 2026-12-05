@@ -14,7 +14,7 @@ export default function PlansPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiRequest("/api/plans", { signal: controller.signal })
+    apiRequest("/api/plans?includeArchived=true", { signal: controller.signal })
       .then((data) => setPlans(data.plans || []))
       .catch((requestError) => {
         if (requestError.name !== "AbortError") setError(requestError.message);
@@ -33,12 +33,13 @@ export default function PlansPage() {
   }, [workspaceSocket]);
 
   const stats = useMemo(() => {
-    if (!plans.length) return { totalUnits: 0, avgPaise: 0 };
-    const distinctUnits = new Set(plans.map((p) => p.unitLabel?.toLowerCase().trim())).size;
+    const activePlans = plans.filter((p) => p.active !== false);
+    if (!activePlans.length) return { activeCount: 0, totalUnits: 0, avgPaise: 0 };
+    const distinctUnits = new Set(activePlans.map((p) => p.unitLabel?.toLowerCase().trim())).size;
     const avgPaise = Math.round(
-      plans.reduce((acc, p) => acc + (p.unitPricePaise || 0), 0) / plans.length
+      activePlans.reduce((acc, p) => acc + (p.unitPricePaise || 0), 0) / activePlans.length
     );
-    return { totalUnits: distinctUnits, avgPaise };
+    return { activeCount: activePlans.length, totalUnits: distinctUnits, avgPaise };
   }, [plans]);
 
   return (
@@ -60,7 +61,7 @@ export default function PlansPage() {
         <div className="flex flex-wrap items-center gap-3">
           <div className="inline-flex items-center gap-2 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card">
             <Boxes size={16} className="text-jade-700" />
-            <span>{plans.length} configured plans</span>
+            <span>{stats.activeCount} active plans</span>
           </div>
           <div className="inline-flex items-center gap-2 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card">
             <Layers size={16} className="text-champagne-600" />

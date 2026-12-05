@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
 import {
   AlertCircle,
+  Archive,
   Boxes,
   Check,
   Coins,
   Layers,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Tag,
@@ -19,6 +21,7 @@ const COMMON_UNITS = ["request", "seat", "hour", "GB", "month", "transaction"];
 export default function PlansPanel({ plans, onPlansChanged }) {
   const [form, setForm] = useState({ name: "", unitLabel: "unit", price: "" });
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("active");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,13 +33,38 @@ export default function PlansPanel({ plans, onPlansChanged }) {
 
   const filteredPlans = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return plans;
-    return plans.filter(
-      (plan) =>
+    return plans.filter((plan) => {
+      const isActive = plan.active !== false;
+      const matchesStatus =
+        statusFilter === "all" ||
+        (statusFilter === "active" && isActive) ||
+        (statusFilter === "archived" && !isActive);
+      const matchesQuery =
+        !query ||
         plan.name.toLowerCase().includes(query) ||
-        plan.unitLabel.toLowerCase().includes(query)
-    );
-  }, [plans, search]);
+        plan.unitLabel.toLowerCase().includes(query);
+      return matchesStatus && matchesQuery;
+    });
+  }, [plans, search, statusFilter]);
+
+  async function togglePlanStatus(plan) {
+    const nextActive = plan.active === false;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const data = await apiRequest(`/api/plans/${plan._id}/status`, {
+        method: "PATCH",
+        body: { active: nextActive },
+      });
+      onPlansChanged(plans.map((item) => (item._id === plan._id ? data.plan : item)));
+      setSuccess(`Plan “${plan.name}” ${nextActive ? "reactivated" : "archived"}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event) {
     event.preventDefault();
@@ -228,8 +256,25 @@ export default function PlansPanel({ plans, onPlansChanged }) {
             </h2>
           </div>
 
-          {/* Search bar */}
-          <div className="relative w-full sm:w-60">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center rounded-xl border border-ivory-300 bg-ivory-50 p-1 text-xs">
+              {["active", "archived", "all"].map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setStatusFilter(tab)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold capitalize transition ${
+                    statusFilter === tab
+                      ? "bg-white text-ink-950 shadow-sm"
+                      : "text-ink-500 hover:text-ink-800"
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+            {/* Search bar */}
+            <div className="relative w-full sm:w-52">
             <Search
               size={15}
               className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
@@ -252,6 +297,7 @@ export default function PlansPanel({ plans, onPlansChanged }) {
                 <X size={14} />
               </button>
             )}
+            </div>
           </div>
         </div>
 
@@ -277,17 +323,38 @@ export default function PlansPanel({ plans, onPlansChanged }) {
                       <span className="font-mono text-[10px] text-ink-400">
                         ID: {plan._id.slice(-6)}
                       </span>
+                      {plan.active === false && (
+                        <span className="rounded-full border border-ivory-400 bg-ivory-200 px-2 py-0.5 text-[10px] font-bold uppercase text-ink-600">
+                          Archived
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>
 
-                <div className="text-right">
-                  <p className="font-mono font-bold text-base text-ink-950">
-                    {formatMoney(plan.unitPricePaise)}
-                  </p>
-                  <p className="text-[10px] text-ink-400 uppercase tracking-wider font-semibold">
-                    /{plan.unitLabel}
-                  </p>
+                <div className="flex items-center gap-3">
+                  <div className="text-right">
+                    <p className="font-mono font-bold text-base text-ink-950">
+                      {formatMoney(plan.unitPricePaise)}
+                    </p>
+                    <p className="text-[10px] text-ink-400 uppercase tracking-wider font-semibold">
+                      /{plan.unitLabel}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => togglePlanStatus(plan)}
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${
+                      plan.active === false
+                        ? "border-jade-300 bg-jade-50 text-jade-800 hover:bg-jade-100"
+                        : "border-ivory-300 bg-white text-ink-600 hover:bg-ivory-100"
+                    }`}
+                    title={plan.active === false ? "Reactivate plan" : "Archive plan"}
+                  >
+                    {plan.active === false ? <RotateCcw size={12} /> : <Archive size={12} />}
+                    <span>{plan.active === false ? "Restore" : "Archive"}</span>
+                  </button>
                 </div>
               </article>
             ))}
