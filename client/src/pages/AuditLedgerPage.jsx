@@ -1,15 +1,22 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Check,
+  Download,
   FileClock,
+  FileJson,
   Link2,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { downloadCsvFile, downloadJsonFile } from "../format.js";
+
+const RESOURCE_FILTERS = ["all", "customers", "plans", "subscriptions", "usage", "invoices", "payments", "webhooks"];
 
 function formatTimestamp(value) {
   return new Intl.DateTimeFormat(undefined, {
@@ -21,6 +28,8 @@ function formatTimestamp(value) {
 export default function AuditLedgerPage() {
   const { workspaceSocket, realtimeStatus } = useAuth();
   const [events, setEvents] = useState([]);
+  const [resourceFilter, setResourceFilter] = useState("all");
+  const [search, setSearch] = useState("");
   const [verification, setVerification] = useState(null);
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
@@ -30,7 +39,8 @@ export default function AuditLedgerPage() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    apiRequest("/api/audit", { signal: controller.signal })
+    const query = resourceFilter !== "all" ? `?resource=${encodeURIComponent(resourceFilter)}` : "";
+    apiRequest(`/api/audit${query}`, { signal: controller.signal })
       .then((data) => {
         setEvents(data.events || []);
         setError("");
@@ -40,7 +50,7 @@ export default function AuditLedgerPage() {
       })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, [refreshKey]);
+  }, [refreshKey, resourceFilter]);
 
   useEffect(() => {
     if (!workspaceSocket) return undefined;
@@ -48,6 +58,16 @@ export default function AuditLedgerPage() {
     workspaceSocket.on("workspace:changed", refreshAudit);
     return () => workspaceSocket.off("workspace:changed", refreshAudit);
   }, [workspaceSocket]);
+
+  const filteredEvents = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return events;
+    return events.filter((event) =>
+      `${event.sequence} ${event.action} ${event.resource} ${event.actorEmail} ${event.actorRole} ${event.requestId} ${event.entryHash}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [events, search]);
 
   async function verifyChain() {
     setVerifying(true);
@@ -62,7 +82,51 @@ export default function AuditLedgerPage() {
     }
   }
 
-  const rsaVerifiedCount = events.filter((item) => item.payloadSignatureVerified).length;
+  function exportAuditCsv() {
+    const headings = [
+      "Sequence",
+      "Action",
+      "Resource",
+      "Actor Email",
+      "Actor Role",
+      "RSA Verified",
+      "Request ID",
+      "Previous Hash",
+      "Entry Hash",
+      "Recorded At",
+    ];
+    const rows = filteredEvents.map((ev) => [
+      ev.sequence,
+      ev.action,
+      ev.resource,
+      ev.actorEmail,
+      ev.actorRole,
+      ev.payloadSignatureVerified ? "YES" : "NO",
+      ev.requestId || "",
+      ev.prevHash,
+      ev.entryHash,
+      ev.recordedAt,
+    ]);
+    downloadCsvFile({
+      filename: `ledgerguard-audit-${new Date().toISOString().slice(0, 10)}.csv`,
+      headings,
+      rows,
+    });
+  }
+
+  function exportAuditJson() {
+    downloadJsonFile({
+      filename: `ledgerguard-audit-chain-${new Date().toISOString().slice(0, 10)}.json`,
+      data: {
+        exportedAt: new Date().toISOString(),
+        resourceFilter,
+        chainVerification: verification,
+        events: filteredEvents,
+      },
+    });
+  }
+
+  const rsaVerifiedCount = filteredEvents.filter((item) => item.payloadSignatureVerified).length;
 
   return (
     <div className="space-y-7">
@@ -91,6 +155,22 @@ export default function AuditLedgerPage() {
           </button>
           <button
             type="button"
+            onClick={exportAuditCsv}
+            disabled={!filteredEvents.length}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card transition hover:bg-ivory-100 disabled:opacity-50"
+          >
+            <Download size={14} /> CSV
+          </button>
+          <button
+            type="button"
+            onClick={exportAuditJson}
+            disabled={!filteredEvents.length}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card transition hover:bg-ivory-100 disabled:opacity-50"
+          >
+            <FileJson size={14} /> JSON
+          </button>
+          <button
+            type="button"
             onClick={() => setRefreshKey((key) => key + 1)}
             className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-ivory-300 bg-white px-4 py-2 text-xs font-semibold text-ink-700 shadow-card transition hover:bg-ivory-100"
           >
@@ -102,8 +182,8 @@ export default function AuditLedgerPage() {
 
       <section className="grid gap-4 sm:grid-cols-3">
         <article className="rounded-2xl border border-ivory-300 bg-white p-5 shadow-card">
-          <p className="text-xs font-semibold uppercase tracking-wider text-ink-500">Audit Events (latest 100)</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-ink-950">{loading ? "…" : events.length}</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-ink-500">Audit Events (shown)</p>
+          <p className="mt-1 font-display text-2xl font-extrabold text-ink-950">{loading ? "…" : filteredEvents.length}</p>
         </article>
         <article className="rounded-2xl border border-ivory-300 bg-white p-5 shadow-card">
           <p className="text-xs font-semibold uppercase tracking-wider text-ink-500">RSA Payload Signed</p>
@@ -154,17 +234,51 @@ export default function AuditLedgerPage() {
       )}
 
       <section className="overflow-hidden rounded-2xl border border-ivory-300 bg-white shadow-card">
-        <div className="flex items-center justify-between gap-3 border-b border-ivory-200 px-5 py-4 sm:px-6">
+        <div className="flex flex-col gap-3 border-b border-ivory-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div>
             <h2 className="font-display text-base font-bold text-ink-950">Hash-Chained Event Log</h2>
             <p className="mt-0.5 text-xs text-ink-500">Scoped strictly to this tenant database</p>
           </div>
-          <FileClock size={18} className="text-ink-400" />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              aria-label="Filter by audit resource"
+              value={resourceFilter}
+              onChange={(e) => setResourceFilter(e.target.value)}
+              className="rounded-xl border border-ivory-300 bg-ivory-50 px-3 py-1.5 text-xs font-semibold capitalize text-ink-800 outline-none focus:border-jade-600"
+            >
+              {RESOURCE_FILTERS.map((resName) => (
+                <option key={resName} value={resName}>
+                  {resName === "all" ? "All resources" : resName}
+                </option>
+              ))}
+            </select>
+            <div className="relative w-full sm:w-56">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
+              <input
+                type="search"
+                aria-label="Search audit events"
+                placeholder="Search action, actor, hash…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 py-1.5 pl-8 pr-7 text-xs outline-none focus:border-jade-600 focus:bg-white"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-700"
+                  aria-label="Clear search"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
         {loading ? (
           <div className="p-12 text-center text-sm text-ink-500">Loading cryptographic audit log…</div>
-        ) : events.length ? (
+        ) : filteredEvents.length ? (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[780px] text-left text-xs">
               <thead className="bg-ivory-100 text-[10px] font-bold uppercase tracking-wider text-ink-500">
@@ -178,7 +292,7 @@ export default function AuditLedgerPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-ivory-200">
-                {events.map((event) => (
+                {filteredEvents.map((event) => (
                   <tr key={event._id} className="transition hover:bg-ivory-50">
                     <td className="px-4 py-3.5 font-mono font-bold text-ink-900 sm:px-6">#{event.sequence}</td>
                     <td className="px-4 py-3.5">
@@ -217,9 +331,13 @@ export default function AuditLedgerPage() {
             <span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-ivory-300 bg-ivory-100 text-ink-500">
               <FileClock size={21} />
             </span>
-            <h3 className="mt-4 font-display text-sm font-bold text-ink-900">No audit events recorded yet</h3>
+            <h3 className="mt-4 font-display text-sm font-bold text-ink-900">
+              {search || resourceFilter !== "all" ? "No matching audit events" : "No audit events recorded yet"}
+            </h3>
             <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-ink-500">
-              Create a customer, plan, usage event, or invoice to start building this workspace’s tamper-evident SHA-256 chain.
+              {search || resourceFilter !== "all"
+                ? "Try clearing your search query or selecting All resources."
+                : "Create a customer, plan, usage event, or invoice to start building this workspace’s tamper-evident SHA-256 chain."}
             </p>
           </div>
         )}

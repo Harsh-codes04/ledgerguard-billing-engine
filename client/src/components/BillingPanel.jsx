@@ -30,7 +30,7 @@ import {
 import { apiRequest } from "../api.js";
 import { useVault } from "../context/VaultContext.jsx";
 import { computeCommitment } from "../crypto/zkVault.js";
-import { formatMoney } from "../format.js";
+import { downloadCsvFile, formatMoney } from "../format.js";
 import InvoiceStatementModal from "./InvoiceStatementModal.jsx";
 
 function currentPeriod() {
@@ -55,12 +55,6 @@ function formatPeriodLabel(periodStr) {
   ];
   const monthIndex = Number(monthStr) - 1;
   return `${monthNames[monthIndex] || monthStr} ${yearStr}`;
-}
-
-function csvCell(value) {
-  const text = String(value ?? "");
-  const safeText = /^[\s]*[=+@\-]/.test(text) ? `'${text}` : text;
-  return `"${safeText.replaceAll('"', '""')}"`;
 }
 
 function makeIdempotencyKey() {
@@ -574,16 +568,11 @@ export default function BillingPanel({
         .map((line) => `${line.description}: ${line.quantity} ${line.unitLabel}`)
         .join("; "),
     ]);
-    const csv = [headings, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
-    const file = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" });
-    const downloadUrl = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = downloadUrl;
-    link.download = `ledgerguard-invoices-${period}-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+    downloadCsvFile({
+      filename: `ledgerguard-invoices-${period}-${new Date().toISOString().slice(0, 10)}.csv`,
+      headings,
+      rows,
+    });
   }
 
   return (

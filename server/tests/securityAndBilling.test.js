@@ -2,11 +2,9 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import mongoose from "mongoose";
-import {
-  buildCanonicalRequestString,
-  verifyRsaPayloadSignature,
-} from "../src/middleware/payloadSignatureMiddleware.js";
+import { buildCanonicalRequestString, verifyRsaPayloadSignature } from "../src/middleware/payloadSignatureMiddleware.js";
 import { computeTierUtilization } from "../src/routes/analytics.js";
+import { buildAuditFilter } from "../src/routes/audit.js";
 import { buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { togglePlanActive } from "../src/routes/plans.js";
@@ -374,6 +372,18 @@ test("buildCustomerPayload validates plaintext updates and enforces server blind
 
   assert.throws(
     () => buildCustomerPayload({ name: "Test", email: "not-an-email" }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("buildAuditFilter scopes by tenantId and validates allowed resource filters", () => {
+  assert.deepEqual(buildAuditFilter({ tenantId: "t1", resource: "all" }), { tenantId: "t1" });
+  assert.deepEqual(buildAuditFilter({ tenantId: "t1", resource: "invoices" }), {
+    tenantId: "t1",
+    resource: "invoices",
+  });
+  assert.throws(
+    () => buildAuditFilter({ tenantId: "t1", resource: "users" }),
     (err) => err.statusCode === 400
   );
 });
