@@ -11,6 +11,12 @@ import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
 import { togglePlanActive } from "../src/routes/plans.js";
 import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
+import {
+  buildSimulatedWebhookDelivery,
+  toggleWebhookActive,
+  validateWebhookEndpointInput,
+  verifyWebhookSignatureHeader,
+} from "../src/routes/webhooks.js";
 import { recordAuditEvent, verifyAuditChain } from "../src/services/auditService.js";
 
 test("runRecurringSubscriptionCycle bills active subscriptions once per period and skips locked periods", async () => {
@@ -429,5 +435,130 @@ test("validateTeamMemberAction enforces valid ObjectId, non-self target, and all
   assert.throws(
     () => validateTeamMemberAction({ targetUserId: "bad-id", actorUserId: actorId, nextRole: "Auditor" }),
     (err) => err.statusCode === 404
+  );
+});
+
+test("validateWebhookEndpointInput normalizes defaults and rejects invalid URLs or unsupported events", () => {
+  const defaulted = validateWebhookEndpointInput({
+    name: "  Cloudify ERP  ",
+    targetUrl: "https://hooks.example.com/ledgerguard",
+    events: [],
+  });
+  assert.equal(defaulted.name, "Cloudify ERP");
+  assert.equal(defaulted.events.includes("invoice.created"), true);
+
+  const filtered = validateWebhookEndpointInput({
+    name: "Usage Listener",
+    targetUrl: "http://localhost:4000/webhook",
+    events: ["usage.ingested", "usage.ingested", "unknown.event"],
+  });
+  assert.deepEqual(filtered.events, ["usage.ingested"]);
+
+  assert.throws(
+    () => validateWebhookEndpointInput({ name: "Bad URL", targetUrl: "ftp://example.com/hook" }),
+    (err) => err.statusCode === 400
+  );
+  assert.throws(
+    () => validateWebhookEndpointInput({ name: "Bad Events", targetUrl: "https://example.com/hook", events: ["nope"] }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("toggleWebhookActive pauses and resumes tenant-scoped endpoints and validates inputs", async () => {
+  const tenantId = new mongoose.Types.ObjectId();
+  const webhookId = new mongoose.Types.ObjectId();
+  const stored = {
+    _id: webhookId,
+    tenantId,
+    name: "Cloudify Listener",
+    targetUrl: "https://example.com/hook",
+    events: ["invoice.created"],
+    signingSecretPreview: "whsec_1234…abcd",
+    active: true,
+  };
+
+  const WebhookEndpoint = {
+    findOneAndUpdate(filter, update) {
+      return {
+        async select() {
+          if (String(filter._id) !== String(stored._id) || String(filter.tenantId) !== String(stored.tenantId)) {
+            return null;
+          }
+          stored.active = update.$set.active;
+          return { ...stored };
+        },
+      };
+    },
+  };
+
+  const paused = await toggleWebhookActive({ WebhookEndpoint, tenantId: String(tenantId), webhookId: String(webhookId), active: false });
+  assert.equal(paused.active, false);
+
+  const resumed = await toggleWebhookActive({ WebhookEndpoint, tenantId: String(tenantId), webhookId: String(webhookId), active: true });
+  assert.equal(resumed.active, true);
+
+  await assert.rejects(
+    () => toggleWebhookActive({ WebhookEndpoint, tenantId: String(new mongoose.Types.ObjectId()), webhookId: String(webhookId), active: false }),
+    (err) => err.statusCode === 404
+  );
+  await assert.rejects(
+    () => toggleWebhookActive({ WebhookEndpoint, tenantId: String(tenantId), webhookId: String(webhookId), active: "paused" }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("buildSimulatedWebhookDelivery signs active endpoints, blocks paused endpoints, and verifies HMAC headers", () => {
+  const now = 1_796_200_000_000;
+  const endpoint = {
+    _id: new mongoose.Types.ObjectId(),
+    name: "Cloudify Listener",
+    events: ["usage.ingested", "payment.recorded"],
+    signingSecretHash: "a".repeat(64),
+    active: true,
+  };
+
+  const delivery = buildSimulatedWebhookDelivery({
+    endpoint,
+    tenantId: "tenant-1",
+    eventType: "payment.recorded",
+    now,
+    deliveryId: "del_sim_test01",
+  });
+  assert.equal(delivery.eventType, "payment.recorded");
+  assert.equal(delivery.payload.type, "payment.recorded");
+  assert.match(delivery.signatureHeader, /^t=1796200000,v1=[0-9a-f]{64}$/);
+
+  const verified = verifyWebhookSignatureHeader({
+    payload: delivery.payload,
+    signatureHeader: delivery.signatureHeader,
+    signingSecretHash: endpoint.signingSecretHash,
+    now,
+  });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.timestamp, 1796200000);
+
+  const tampered = verifyWebhookSignatureHeader({
+    payload: { ...delivery.payload, workspaceId: "attacker-tenant" },
+    signatureHeader: delivery.signatureHeader,
+    signingSecretHash: endpoint.signingSecretHash,
+    now,
+  });
+  assert.equal(tampered.ok, false);
+
+  const expired = verifyWebhookSignatureHeader({
+    payload: delivery.payload,
+    signatureHeader: delivery.signatureHeader,
+    signingSecretHash: endpoint.signingSecretHash,
+    now: now + 600_000,
+  });
+  assert.equal(expired.ok, false);
+
+  assert.throws(
+    () => buildSimulatedWebhookDelivery({ endpoint: { ...endpoint, active: false }, tenantId: "tenant-1", now }),
+    (err) => err.statusCode === 409
+  );
+  assert.throws(
+    () => buildSimulatedWebhookDelivery({ endpoint, tenantId: "tenant-1", eventType: "bad.event", now }),
+    (err) => err.statusCode === 400
   );
 });
