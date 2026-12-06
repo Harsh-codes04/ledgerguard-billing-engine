@@ -1,4 +1,12 @@
-const VALID_ROLES = new Set(["OrgAdmin", "BillingManager", "Auditor"]);
+export const VALID_ROLES = new Set(["OrgAdmin", "BillingManager", "Auditor"]);
+export const BILLING_MANAGER_ROLES = new Set(["OrgAdmin", "BillingManager"]);
+
+/**
+ * Return whether a workspace role is permitted to mutate billing, customer, plan, or webhook resources.
+ */
+export function canManageBillingRole(role) {
+  return BILLING_MANAGER_ROLES.has(role);
+}
 
 export function authorizeRoles(...allowedRoles) {
   const allowed = new Set(allowedRoles);

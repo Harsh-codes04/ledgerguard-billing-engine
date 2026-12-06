@@ -14,11 +14,13 @@ import {
   X,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
+import ReadOnlyRoleNotice, { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useVault } from "../context/VaultContext.jsx";
 
 export default function CustomersPage() {
-  const { workspaceSocket } = useAuth();
+  const { user, workspaceSocket } = useAuth();
+  const canManage = canManageBilling(user);
   const { isUnlocked, encrypt, decrypt, blindIndex } = useVault();
   const [customers, setCustomers] = useState([]);
   const [decryptedById, setDecryptedById] = useState({});
@@ -274,9 +276,22 @@ export default function CustomersPage() {
         </div>
       )}
 
+      {!canManage && (
+        <ReadOnlyRoleNotice
+          role={user?.role}
+          summary={
+            <>
+              inspect workspace customer accounts and decrypt zero-knowledge records when the Vault is unlocked, while creating, editing, or removing customers requires{" "}
+              <span className="font-mono">OrgAdmin</span> or <span className="font-mono">BillingManager</span>.
+            </>
+          }
+        />
+      )}
+
       {/* Main Grid: Add Customer Form + Directory Table */}
-      <section className="grid items-start gap-6 xl:grid-cols-[minmax(300px,0.75fr)_minmax(0,1.45fr)]">
+      <section className={`grid items-start gap-6 ${canManage ? "xl:grid-cols-[minmax(300px,0.75fr)_minmax(0,1.45fr)]" : ""}`}>
         {/* Customer Creation Form */}
+        {canManage && (
         <form
           className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card"
           onSubmit={addCustomer}
@@ -347,6 +362,7 @@ export default function CustomersPage() {
             </button>
           </div>
         </form>
+        )}
 
         {/* Customer Directory Table */}
         <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card">
@@ -448,6 +464,7 @@ export default function CustomersPage() {
                       </div>
                     </div>
 
+                    {canManage && (
                     <div className="flex items-center gap-2">
                       <button
                         className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-jade-50 hover:text-jade-700 disabled:cursor-not-allowed disabled:opacity-40"
@@ -475,6 +492,7 @@ export default function CustomersPage() {
                         <Trash2 size={15} />
                       </button>
                     </div>
+                    )}
                   </article>
                 );
               })}

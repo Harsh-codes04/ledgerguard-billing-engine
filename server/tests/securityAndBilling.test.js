@@ -3,6 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import mongoose from "mongoose";
 import { buildCanonicalRequestString, verifyRsaPayloadSignature } from "../src/middleware/payloadSignatureMiddleware.js";
+import { authorizeRoles, canManageBillingRole, VALID_ROLES } from "../src/middleware/rbacMiddleware.js";
 import { validateTeamMemberAction } from "../src/controllers/authController.js";
 import { computeTierUtilization } from "../src/routes/analytics.js";
 import { buildAuditFilter } from "../src/routes/audit.js";
@@ -561,4 +562,63 @@ test("buildSimulatedWebhookDelivery signs active endpoints, blocks paused endpoi
     () => buildSimulatedWebhookDelivery({ endpoint, tenantId: "tenant-1", eventType: "bad.event", now }),
     (err) => err.statusCode === 400
   );
+});
+
+test("authorizeRoles enforces role-based access control and validates role configuration", () => {
+  assert.throws(() => authorizeRoles("SuperAdmin"), /Unknown role/);
+  assert.deepEqual([...VALID_ROLES].sort(), ["Auditor", "BillingManager", "OrgAdmin"]);
+  assert.equal(canManageBillingRole("OrgAdmin"), true);
+  assert.equal(canManageBillingRole("BillingManager"), true);
+  assert.equal(canManageBillingRole("Auditor"), false);
+  assert.equal(canManageBillingRole("Guest"), false);
+
+  const createMockRes = () => {
+    const res = { statusCode: 200, body: null };
+    res.status = (code) => {
+      res.statusCode = code;
+      return res;
+    };
+    res.json = (payload) => {
+      res.body = payload;
+      return res;
+    };
+    return res;
+  };
+
+  const billingGuard = authorizeRoles("OrgAdmin", "BillingManager");
+  let nextCalled = false;
+
+  const unauthRes = createMockRes();
+  billingGuard({}, unauthRes, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(unauthRes.statusCode, 401);
+
+  const auditorRes = createMockRes();
+  billingGuard({ user: { role: "Auditor" } }, auditorRes, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(auditorRes.statusCode, 403);
+
+  const managerRes = createMockRes();
+  billingGuard({ user: { role: "BillingManager" } }, managerRes, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, true);
+
+  const adminGuard = authorizeRoles("OrgAdmin");
+  const blockedManagerRes = createMockRes();
+  let adminNextCalled = false;
+  adminGuard({ user: { role: "BillingManager" } }, blockedManagerRes, () => {
+    adminNextCalled = true;
+  });
+  assert.equal(adminNextCalled, false);
+  assert.equal(blockedManagerRes.statusCode, 403);
+
+  adminGuard({ user: { role: "OrgAdmin" } }, createMockRes(), () => {
+    adminNextCalled = true;
+  });
+  assert.equal(adminNextCalled, true);
 });

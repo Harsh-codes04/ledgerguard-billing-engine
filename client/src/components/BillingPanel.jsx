@@ -28,10 +28,12 @@ import {
   X,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
 import { useVault } from "../context/VaultContext.jsx";
 import { computeCommitment } from "../crypto/zkVault.js";
 import { downloadCsvFile, formatMoney } from "../format.js";
 import InvoiceStatementModal from "./InvoiceStatementModal.jsx";
+import ReadOnlyRoleNotice, { canManageBilling } from "./ReadOnlyRoleNotice.jsx";
 
 function currentPeriod() {
   const now = new Date();
@@ -122,6 +124,8 @@ export default function BillingPanel({
   onInvoicesChanged,
   onSubscriptionsChanged,
 }) {
+  const { user } = useAuth();
+  const canManage = canManageBilling(user);
   const { isUnlocked, encrypt, decrypt, blindIndex } = useVault();
   const [period, setPeriod] = useState(currentPeriod);
   const [customerId, setCustomerId] = useState("");
@@ -635,6 +639,18 @@ export default function BillingPanel({
       </div>
 
       {/* Notice Banner */}
+      {!canManage && (
+        <ReadOnlyRoleNotice
+          role={user?.role}
+          summary={
+            <>
+              inspect metered usage, recurring subscriptions, invoices, and printable statements, while logging usage, running billing cycles, generating invoices, and recording payments requires{" "}
+              <span className="font-mono">OrgAdmin</span> or <span className="font-mono">BillingManager</span>.
+            </>
+          }
+        />
+      )}
+
       {(error || success) && (
         <div
           className={`flex items-start justify-between gap-3 rounded-2xl border p-4 text-sm ${
@@ -667,8 +683,9 @@ export default function BillingPanel({
       )}
 
       {/* SECTION 1: Metered Usage Ledger & Entry */}
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.4fr)]">
+      <div className={`grid items-start gap-6 ${canManage ? "xl:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.4fr)]" : ""}`}>
         {/* Record Billable Usage / Cloudify Metering Simulator Form */}
+        {canManage && (
         <form
           className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card"
           onSubmit={addUsage}
@@ -894,6 +911,7 @@ export default function BillingPanel({
             </button>
           </div>
         </form>
+        )}
 
         {/* Logged Usage for Period Table */}
         <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card space-y-4">
@@ -962,7 +980,7 @@ export default function BillingPanel({
                         >
                           <Lock size={14} />
                         </span>
-                      ) : (
+                      ) : canManage ? (
                         <button
                           className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 hover:bg-rose-50 hover:text-rose-600 transition"
                           type="button"
@@ -972,7 +990,7 @@ export default function BillingPanel({
                         >
                           <Trash2 size={14} />
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   </article>
                 );
@@ -1001,7 +1019,7 @@ export default function BillingPanel({
               </strong>
             </div>
 
-            {selectedCustomer && (
+            {canManage && selectedCustomer && (
               <div className="rounded-xl border border-ivory-200 bg-ivory-50 p-3 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
                 <div className="text-xs">
                   <p className="font-semibold text-ink-900">
@@ -1091,6 +1109,7 @@ export default function BillingPanel({
               Customer Plan Subscriptions
             </h2>
           </div>
+          {canManage && (
           <button
             type="button"
             onClick={runRecurringCycle}
@@ -1100,8 +1119,10 @@ export default function BillingPanel({
             <Play size={13} />
             Run Monthly Cycle ({period})
           </button>
+          )}
         </div>
 
+        {canManage && (
         <form onSubmit={createSubscription} className="grid gap-3 rounded-xl border border-ivory-200 bg-ivory-50 p-3.5 sm:grid-cols-4">
           <select
             value={customerId}
@@ -1143,6 +1164,7 @@ export default function BillingPanel({
             <Repeat size={13} /> Add Subscription
           </button>
         </form>
+        )}
 
         {subscriptions.length > 0 ? (
           <div className="divide-y divide-ivory-200">
@@ -1169,7 +1191,7 @@ export default function BillingPanel({
                     }`}>
                       {sub.status}
                     </span>
-                    {sub.status === "active" && (
+                    {canManage && sub.status === "active" && (
                       <button
                         type="button"
                         onClick={() => updateSubscriptionStatus(sub, "paused")}
@@ -1178,7 +1200,7 @@ export default function BillingPanel({
                         Pause
                       </button>
                     )}
-                    {sub.status === "paused" && (
+                    {canManage && sub.status === "paused" && (
                       <button
                         type="button"
                         onClick={() => updateSubscriptionStatus(sub, "active")}
@@ -1187,7 +1209,7 @@ export default function BillingPanel({
                         Resume
                       </button>
                     )}
-                    {sub.status !== "cancelled" && (
+                    {canManage && sub.status !== "cancelled" && (
                       <button
                         type="button"
                         onClick={() => updateSubscriptionStatus(sub, "cancelled")}
@@ -1364,7 +1386,7 @@ export default function BillingPanel({
                       </button>
 
                       {/* Advance status action button */}
-                      {invoice.status === "sent" && (
+                      {canManage && invoice.status === "sent" && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1378,7 +1400,7 @@ export default function BillingPanel({
                           <span>Checkout Sim</span>
                         </button>
                       )}
-                      {invoice.status !== "paid" && (
+                      {canManage && invoice.status !== "paid" && (
                         <button
                           type="button"
                           onClick={() => advanceInvoice(invoice)}

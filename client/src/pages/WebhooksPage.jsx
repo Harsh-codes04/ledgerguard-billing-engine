@@ -13,6 +13,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
+import ReadOnlyRoleNotice, { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 
 const AVAILABLE_EVENTS = [
@@ -25,7 +26,7 @@ const AVAILABLE_EVENTS = [
 
 export default function WebhooksPage() {
   const { user, workspaceSocket } = useAuth();
-  const canManage = user?.role === "OrgAdmin" || user?.role === "BillingManager";
+  const canManage = canManageBilling(user);
   const [endpoints, setEndpoints] = useState([]);
   const [name, setName] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
@@ -194,9 +195,15 @@ export default function WebhooksPage() {
       </div>
 
       {!canManage && (
-        <div className="rounded-2xl border border-ivory-300 bg-ivory-50 p-4 text-xs text-ink-700" role="note">
-          <span className="font-bold text-ink-950">Read-Only Auditor View:</span> Your role (<span className="font-mono font-semibold">{user?.role}</span>) can inspect configured endpoints and delivery metadata, while endpoint creation, pause/resume, and test deliveries require <span className="font-mono">OrgAdmin</span> or <span className="font-mono">BillingManager</span>.
-        </div>
+        <ReadOnlyRoleNotice
+          role={user?.role}
+          summary={
+            <>
+              inspect configured endpoints and delivery metadata, while endpoint creation, pause/resume, and test deliveries require{" "}
+              <span className="font-mono">OrgAdmin</span> or <span className="font-mono">BillingManager</span>.
+            </>
+          }
+        />
       )}
 
       {(error || success) && (

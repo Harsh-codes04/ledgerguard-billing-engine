@@ -14,11 +14,15 @@ import {
   X,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
 import { formatMoney, parseRupeesToPaise } from "../format.js";
+import ReadOnlyRoleNotice, { canManageBilling } from "./ReadOnlyRoleNotice.jsx";
 
 const COMMON_UNITS = ["request", "seat", "hour", "GB", "month", "transaction"];
 
 export default function PlansPanel({ plans, onPlansChanged }) {
+  const { user } = useAuth();
+  const canManage = canManageBilling(user);
   const [form, setForm] = useState({ name: "", unitLabel: "unit", price: "" });
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("active");
@@ -102,8 +106,22 @@ export default function PlansPanel({ plans, onPlansChanged }) {
   }
 
   return (
-    <section className="grid items-start gap-6 xl:grid-cols-[minmax(300px,0.75fr)_minmax(0,1.45fr)]">
+    <div className="space-y-6">
+      {!canManage && (
+        <ReadOnlyRoleNotice
+          role={user?.role}
+          summary={
+            <>
+              inspect active and archived workspace rate cards, while creating, archiving, or restoring billing plans requires{" "}
+              <span className="font-mono">OrgAdmin</span> or <span className="font-mono">BillingManager</span>.
+            </>
+          }
+        />
+      )}
+
+      <section className={`grid items-start gap-6 ${canManage ? "xl:grid-cols-[minmax(300px,0.75fr)_minmax(0,1.45fr)]" : ""}`}>
       {/* Create Rate Plan Form */}
+      {canManage && (
       <form
         className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card"
         onSubmit={submit}
@@ -238,6 +256,7 @@ export default function PlansPanel({ plans, onPlansChanged }) {
           </button>
         </div>
       </form>
+      )}
 
       {/* Plans List Table */}
       <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card">
@@ -341,6 +360,7 @@ export default function PlansPanel({ plans, onPlansChanged }) {
                       /{plan.unitLabel}
                     </p>
                   </div>
+                  {canManage && (
                   <button
                     type="button"
                     disabled={busy}
@@ -355,6 +375,7 @@ export default function PlansPanel({ plans, onPlansChanged }) {
                     {plan.active === false ? <RotateCcw size={12} /> : <Archive size={12} />}
                     <span>{plan.active === false ? "Restore" : "Archive"}</span>
                   </button>
+                  )}
                 </div>
               </article>
             ))}
@@ -384,6 +405,7 @@ export default function PlansPanel({ plans, onPlansChanged }) {
           </div>
         )}
       </section>
-    </section>
+      </section>
+    </div>
   );
 }

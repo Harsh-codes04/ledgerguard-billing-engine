@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../api.js";
+import { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { formatMoney } from "../format.js";
 
@@ -265,18 +266,26 @@ export default function Overview() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <Link
-              to="/customers"
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-jade-600 hover:bg-jade-500 px-4 py-2 text-xs font-bold text-white transition shadow-sm"
-            >
-              <Plus size={15} /> Add customer
-            </Link>
-            <Link
-              to="/invoices"
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-forest-700 bg-forest-800 hover:bg-forest-750 px-4 py-2 text-xs font-bold text-ivory-100 transition shadow-sm"
-            >
-              <ReceiptText size={15} /> New invoice
-            </Link>
+            {canManageBilling(user) ? (
+              <>
+                <Link
+                  to="/customers"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-jade-600 hover:bg-jade-500 px-4 py-2 text-xs font-bold text-white transition shadow-sm"
+                >
+                  <Plus size={15} /> Add customer
+                </Link>
+                <Link
+                  to="/invoices"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-forest-700 bg-forest-800 hover:bg-forest-750 px-4 py-2 text-xs font-bold text-ivory-100 transition shadow-sm"
+                >
+                  <ReceiptText size={15} /> New invoice
+                </Link>
+              </>
+            ) : (
+              <span className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-forest-750 bg-forest-850 px-3.5 py-2 text-xs font-semibold text-champagne-300">
+                <ShieldCheck size={14} /> Read-Only Auditor
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setRefreshKey((key) => key + 1)}
