@@ -221,6 +221,68 @@ export async function listTeamMembers(req, res) {
   return res.json({ members });
 }
 
+export function validateTeamMemberAction({ targetUserId, actorUserId, nextRole = null }) {
+  if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+    const error = new Error("Team member was not found.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (String(targetUserId) === String(actorUserId)) {
+    const error = new Error("You cannot modify or remove your own OrgAdmin account.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (nextRole !== null && !ROLE_NAMES.has(nextRole)) {
+    const error = new Error("Select OrgAdmin, BillingManager, or Auditor.");
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+export async function updateTeamMemberRole(req, res) {
+  const { memberId } = req.params;
+  const role = String(req.body.role || "").trim();
+
+  try {
+    validateTeamMemberAction({ targetUserId: memberId, actorUserId: req.user.userId, nextRole: role });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ message: err.message });
+  }
+
+  const member = await User.findOneAndUpdate(
+    { _id: memberId, tenantId: req.tenantId },
+    { $set: { role } },
+    { new: true, runValidators: true }
+  ).select("_id fullName email role createdAt");
+
+  if (!member) {
+    return res.status(404).json({ message: "Team member was not found." });
+  }
+
+  publishWorkspaceUpdate(req.tenantId, { resource: "team", action: "role-updated" });
+  return res.json({ member });
+}
+
+export async function removeTeamMember(req, res) {
+  const { memberId } = req.params;
+
+  try {
+    validateTeamMemberAction({ targetUserId: memberId, actorUserId: req.user.userId });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ message: err.message });
+  }
+
+  const deleted = await User.findOneAndDelete({ _id: memberId, tenantId: req.tenantId });
+  if (!deleted) {
+    return res.status(404).json({ message: "Team member was not found." });
+  }
+
+  publishWorkspaceUpdate(req.tenantId, { resource: "team", action: "member-removed" });
+  return res.json({ removedMemberId: String(deleted._id) });
+}
+
 export async function registerSigningKey(req, res) {
   const keyId = String(req.body.keyId || "").trim();
   const publicKeySpkiBase64 = String(req.body.publicKeySpkiBase64 || "").trim();

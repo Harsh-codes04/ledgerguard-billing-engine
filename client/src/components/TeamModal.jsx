@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Check, Plus, UsersRound, X } from "lucide-react";
+import { AlertCircle, Check, Plus, Trash2, UsersRound, X } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
 
 export default function TeamModal({ open, onClose }) {
+  const { user } = useAuth();
   const [members, setMembers] = useState([]);
   const [form, setForm] = useState({ fullName: "", email: "", password: "", role: "BillingManager" });
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [busyMemberId, setBusyMemberId] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -45,6 +48,44 @@ export default function TeamModal({ open, onClose }) {
       setError(err.message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function updateMemberRole(member, nextRole) {
+    const memberId = member._id || member.id;
+    if (!nextRole || nextRole === member.role) return;
+    setError("");
+    setSuccess("");
+    setBusyMemberId(String(memberId));
+    try {
+      const data = await apiRequest(`/api/auth/team/${memberId}/role`, {
+        method: "PATCH",
+        body: { role: nextRole },
+      });
+      setMembers((current) =>
+        current.map((item) => (String(item._id || item.id) === String(memberId) ? data.member : item))
+      );
+      setSuccess(`Updated ${member.fullName} to ${nextRole}.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyMemberId("");
+    }
+  }
+
+  async function removeMember(member) {
+    const memberId = member._id || member.id;
+    setError("");
+    setSuccess("");
+    setBusyMemberId(String(memberId));
+    try {
+      await apiRequest(`/api/auth/team/${memberId}`, { method: "DELETE" });
+      setMembers((current) => current.filter((item) => String(item._id || item.id) !== String(memberId)));
+      setSuccess(`Removed ${member.fullName} from this workspace.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyMemberId("");
     }
   }
 
@@ -129,17 +170,56 @@ export default function TeamModal({ open, onClose }) {
             {loading ? (
               <p className="py-6 text-center text-xs text-ink-500">Loading workspace members…</p>
             ) : (
-              members.map((m) => (
-                <div key={m._id || m.id} className="flex items-center justify-between py-2.5 text-xs">
-                  <div>
-                    <p className="font-semibold text-ink-950">{m.fullName}</p>
-                    <p className="text-ink-500">{m.email}</p>
+              members.map((m) => {
+                const memberId = String(m._id || m.id);
+                const isSelf = Boolean(user?.id && memberId === String(user.id));
+                const isBusy = busyMemberId === memberId;
+
+                return (
+                  <div key={memberId} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className="truncate font-semibold text-ink-950">{m.fullName}</p>
+                        {isSelf && (
+                          <span className="rounded-full border border-champagne-200 bg-champagne-50 px-2 py-0.5 text-[10px] font-bold text-ink-800">
+                            You
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate text-ink-500">{m.email}</p>
+                    </div>
+                    {isSelf ? (
+                      <span className="rounded-full border border-jade-200 bg-jade-50 px-2.5 py-0.5 text-[10px] font-bold text-jade-800">
+                        {m.role}
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label={`Role for ${m.fullName}`}
+                          value={m.role}
+                          disabled={isBusy}
+                          onChange={(e) => updateMemberRole(m, e.target.value)}
+                          className="rounded-lg border border-ivory-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink-900 focus:border-jade-600 focus:outline-none disabled:opacity-50"
+                        >
+                          <option value="OrgAdmin">OrgAdmin</option>
+                          <option value="BillingManager">BillingManager</option>
+                          <option value="Auditor">Auditor</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => removeMember(m)}
+                          aria-label={`Remove ${m.fullName}`}
+                          title="Remove member"
+                          className="rounded-lg border border-ivory-300 p-1.5 text-ink-500 hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <span className="rounded-full border border-jade-200 bg-jade-50 px-2.5 py-0.5 text-[10px] font-bold text-jade-800">
-                    {m.role}
-                  </span>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

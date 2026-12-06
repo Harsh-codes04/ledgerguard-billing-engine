@@ -3,6 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import mongoose from "mongoose";
 import { buildCanonicalRequestString, verifyRsaPayloadSignature } from "../src/middleware/payloadSignatureMiddleware.js";
+import { validateTeamMemberAction } from "../src/controllers/authController.js";
 import { computeTierUtilization } from "../src/routes/analytics.js";
 import { buildAuditFilter } from "../src/routes/audit.js";
 import { buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
@@ -406,4 +407,27 @@ test("joinLedgerEntriesWithInvoices joins invoice metadata and filters by period
   const decOnly = joinLedgerEntriesWithInvoices({ entries, invoices, period: "2026-12" });
   assert.equal(decOnly.length, 1);
   assert.equal(decOnly[0]._id, "le2");
+});
+
+test("validateTeamMemberAction enforces valid ObjectId, non-self target, and allowed roles", () => {
+  const actorId = new mongoose.Types.ObjectId().toString();
+  const targetId = new mongoose.Types.ObjectId().toString();
+
+  assert.doesNotThrow(() =>
+    validateTeamMemberAction({ targetUserId: targetId, actorUserId: actorId, nextRole: "Auditor" })
+  );
+  assert.doesNotThrow(() => validateTeamMemberAction({ targetUserId: targetId, actorUserId: actorId }));
+
+  assert.throws(
+    () => validateTeamMemberAction({ targetUserId: actorId, actorUserId: actorId, nextRole: "BillingManager" }),
+    (err) => err.statusCode === 400
+  );
+  assert.throws(
+    () => validateTeamMemberAction({ targetUserId: targetId, actorUserId: actorId, nextRole: "SuperAdmin" }),
+    (err) => err.statusCode === 400
+  );
+  assert.throws(
+    () => validateTeamMemberAction({ targetUserId: "bad-id", actorUserId: actorId, nextRole: "Auditor" }),
+    (err) => err.statusCode === 404
+  );
 });
