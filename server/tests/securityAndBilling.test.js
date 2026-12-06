@@ -7,6 +7,7 @@ import { computeTierUtilization } from "../src/routes/analytics.js";
 import { buildAuditFilter } from "../src/routes/audit.js";
 import { buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
+import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
 import { togglePlanActive } from "../src/routes/plans.js";
 import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
 import { recordAuditEvent, verifyAuditChain } from "../src/services/auditService.js";
@@ -386,4 +387,23 @@ test("buildAuditFilter scopes by tenantId and validates allowed resource filters
     () => buildAuditFilter({ tenantId: "t1", resource: "users" }),
     (err) => err.statusCode === 400
   );
+});
+
+test("joinLedgerEntriesWithInvoices joins invoice metadata and filters by period", () => {
+  const entries = [
+    { _id: "le1", invoiceId: "inv1", eventType: "PAYMENT_RECEIVED", amountPaise: 12000, recordedAt: new Date() },
+    { _id: "le2", invoiceId: "inv2", eventType: "PAYMENT_RECEIVED", amountPaise: 24000, recordedAt: new Date() },
+  ];
+  const invoices = [
+    { _id: "inv1", customerNameSnapshot: "Alpha", period: "2026-11" },
+    { _id: "inv2", customerNameSnapshot: "Beta", period: "2026-12" },
+  ];
+
+  const all = joinLedgerEntriesWithInvoices({ entries, invoices });
+  assert.equal(all.length, 2);
+  assert.equal(all[0].invoice.customerNameSnapshot, "Alpha");
+
+  const decOnly = joinLedgerEntriesWithInvoices({ entries, invoices, period: "2026-12" });
+  assert.equal(decOnly.length, 1);
+  assert.equal(decOnly[0]._id, "le2");
 });
