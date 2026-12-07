@@ -14,6 +14,7 @@ router.use(tenantDbMiddleware);
 
 const VALID_SOURCES = new Set(["cloudify-storage", "cloudify-api-gateway", "manual"]);
 const MAX_USAGE_QUANTITY = 100_000_000;
+const MAX_BATCH_EVENTS = 50;
 
 function validPeriod(period) {
   return typeof period === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
@@ -164,6 +165,85 @@ export async function ingestUsageEvent({ models, tenantId, body }) {
   }
 }
 
+/**
+ * Build a tenant-scoped query filter for metered usage events with optional period and source filters.
+ */
+export function buildUsageEventFilter({ tenantId, period, source }) {
+  const filter = { tenantId };
+  if (period) {
+    if (!validPeriod(period)) {
+      const error = new Error("Choose a billing month in YYYY-MM format.");
+      error.statusCode = 400;
+      throw error;
+    }
+    filter.period = period;
+  }
+  if (source && source !== "all") {
+    const cleanSource = String(source).trim();
+    if (!VALID_SOURCES.has(cleanSource)) {
+      const error = new Error("Choose a supported metering source.");
+      error.statusCode = 400;
+      throw error;
+    }
+    filter.source = cleanSource;
+  }
+  return filter;
+}
+
+/**
+ * Ingest a batch of idempotent usage events (up to 50) and report per-event outcomes.
+ */
+export async function ingestUsageBatch({ models, tenantId, events }) {
+  if (!Array.isArray(events) || events.length === 0 || events.length > MAX_BATCH_EVENTS) {
+    const error = new Error(`Provide between 1 and ${MAX_BATCH_EVENTS} usage events per batch.`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  let ingestedCount = 0;
+  let replayedCount = 0;
+  let rejectedCount = 0;
+  const results = [];
+  const latestRecords = new Map();
+  const ingestedEvents = [];
+
+  for (const item of events) {
+    const body = item && typeof item === "object" ? item : {};
+    const eventId = String(body.eventId || "").trim();
+    try {
+      const outcome = await ingestUsageEvent({ models, tenantId, body });
+      if (outcome.usageRecord?._id) {
+        latestRecords.set(String(outcome.usageRecord._id), outcome.usageRecord);
+      }
+      if (outcome.replayed) {
+        replayedCount += 1;
+        results.push({ eventId, status: "replayed", quantity: outcome.usageEvent?.quantity ?? body.quantity });
+      } else {
+        ingestedCount += 1;
+        if (outcome.usageEvent) ingestedEvents.push(outcome.usageEvent);
+        results.push({ eventId, status: "ingested", quantity: outcome.usageEvent?.quantity ?? body.quantity });
+      }
+    } catch (error) {
+      if (error?.statusCode) {
+        rejectedCount += 1;
+        results.push({ eventId, status: "rejected", statusCode: error.statusCode, message: error.message });
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  return {
+    totalReceived: events.length,
+    ingestedCount,
+    replayedCount,
+    rejectedCount,
+    results,
+    usageRecords: [...latestRecords.values()],
+    usageEvents: ingestedEvents,
+  };
+}
+
 router.get("/", async (req, res) => {
   const { UsageRecord } = req.models;
   const filter = { tenantId: req.user.tenantId };
@@ -180,12 +260,15 @@ router.get("/", async (req, res) => {
 
 router.get("/events", async (req, res) => {
   const { UsageEvent } = req.models;
-  const filter = { tenantId: req.user.tenantId };
-  if (req.query.period) {
-    if (!validPeriod(req.query.period)) {
-      return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
-    }
-    filter.period = req.query.period;
+  let filter;
+  try {
+    filter = buildUsageEventFilter({
+      tenantId: req.user.tenantId,
+      period: req.query.period,
+      source: req.query.source,
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
   }
 
   const usageEvents = await UsageEvent.find(filter)
@@ -216,6 +299,39 @@ router.post("/ingest", authorizeRoles("OrgAdmin", "BillingManager"), async (req,
       publishWorkspaceUpdate(tenantId, { resource: "usage", action: "ingested" });
     }
     return res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
+});
+
+router.post("/ingest-batch", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { AuditEvent } = req.models;
+  const tenantId = req.user.tenantId;
+  try {
+    const result = await ingestUsageBatch({
+      models: req.models,
+      tenantId,
+      events: req.body?.events,
+    });
+    if (result.ingestedCount > 0) {
+      await recordAuditEvent({
+        AuditEvent,
+        req,
+        action: "USAGE_BATCH_INGESTED",
+        resource: "usage",
+        payload: {
+          totalReceived: result.totalReceived,
+          ingestedCount: result.ingestedCount,
+          replayedCount: result.replayedCount,
+          rejectedCount: result.rejectedCount,
+        },
+      });
+      publishWorkspaceUpdate(tenantId, { resource: "usage", action: "batch-ingested" });
+    }
+    return res.status(result.ingestedCount > 0 ? 201 : 200).json(result);
   } catch (error) {
     if (error.statusCode) {
       return res.status(error.statusCode).json({ message: error.message });

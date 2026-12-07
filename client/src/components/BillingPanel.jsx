@@ -139,6 +139,7 @@ export default function BillingPanel({
   const [dueDate, setDueDate] = useState(() => defaultDueDateInput(15));
   const [usageRecords, setUsageRecords] = useState([]);
   const [usageEvents, setUsageEvents] = useState([]);
+  const [eventSourceFilter, setEventSourceFilter] = useState("all");
   const [decryptedCustomers, setDecryptedCustomers] = useState({});
   const [decryptedInvoices, setDecryptedInvoices] = useState({});
   const [checkoutInvoice, setCheckoutInvoice] = useState(null);
@@ -373,6 +374,72 @@ export default function BillingPanel({
     setPlanId(lastEventPayload.planId);
     setQuantity(String(lastEventPayload.quantity));
     setEventId(lastEventPayload.eventId);
+  }
+
+  async function simulateCloudifyBurst() {
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const baseQty = Math.max(1, Number.parseInt(quantity, 10) || 1);
+      const sources = ["cloudify-api-gateway", "cloudify-storage", meterSource];
+      const events = sources.map((sourceName, index) => ({
+        eventId: makeSimulatedEventId(),
+        source: sourceName,
+        customerId,
+        planId,
+        period,
+        quantity: baseQty * (index + 1),
+        simulated: true,
+      }));
+      const data = await apiRequest("/api/usage/ingest-batch", {
+        method: "POST",
+        body: { events },
+      });
+      if (data.usageRecords?.length) {
+        setUsageRecords((current) => {
+          const byId = new Map(current.map((item) => [item._id, item]));
+          for (const rec of data.usageRecords) byId.set(rec._id, rec);
+          return [...byId.values()];
+        });
+      }
+      if (data.usageEvents?.length) {
+        setUsageEvents((current) => [...data.usageEvents.slice().reverse(), ...current]);
+      }
+      setEventId(makeSimulatedEventId());
+      setSuccess(
+        `Cloudify burst batch processed: ${data.ingestedCount} ingested, ${data.replayedCount} replayed, ${data.rejectedCount} rejected.`
+      );
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const filteredUsageEvents = useMemo(() => {
+    if (eventSourceFilter === "all") return usageEvents;
+    return usageEvents.filter((ev) => ev.source === eventSourceFilter);
+  }, [usageEvents, eventSourceFilter]);
+
+  function exportUsageEventsCsv() {
+    const headings = ["Event ID", "Source", "Customer", "Plan", "Period", "Quantity", "Unit", "Simulated", "Received At"];
+    const rows = filteredUsageEvents.map((ev) => [
+      ev.eventId,
+      ev.source,
+      ev.customerNameSnapshot,
+      ev.planNameSnapshot,
+      ev.period,
+      ev.quantity,
+      ev.unitLabelSnapshot,
+      ev.simulated ? "YES" : "NO",
+      ev.receivedAt || "",
+    ]);
+    downloadCsvFile({
+      filename: `ledgerguard-usage-events-${period}-${eventSourceFilter}.csv`,
+      headings,
+      rows,
+    });
   }
 
   async function removeUsage(record) {
@@ -912,6 +979,17 @@ export default function BillingPanel({
                 ? "Send Simulated Usage Event"
                 : "Log Usage Record"}
             </button>
+            {usageMode === "simulator" && (
+              <button
+                type="button"
+                onClick={simulateCloudifyBurst}
+                disabled={busy || !customers.length || !plans.length || Boolean(selectedInvoice)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-champagne-300 bg-champagne-50 hover:bg-champagne-100 px-4 py-2 text-xs font-bold text-champagne-900 transition disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Cloud size={13} />
+                Simulate Burst (3 Cloudify Events)
+              </button>
+            )}
           </div>
         </form>
         )}
@@ -1068,12 +1146,32 @@ export default function BillingPanel({
 
             {usageEvents.length > 0 && (
               <div className="border-t border-ivory-200 pt-3">
-                <div className="mb-2 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-ink-500">
-                  <span>Recent Ingested Metered Events</span>
-                  <span>{usageEvents.length} shown</span>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-ink-500">
+                  <span>Recent Ingested Metered Events ({filteredUsageEvents.length})</span>
+                  <div className="flex items-center gap-2 normal-case font-semibold">
+                    <select
+                      aria-label="Filter ingested events by source"
+                      value={eventSourceFilter}
+                      onChange={(e) => setEventSourceFilter(e.target.value)}
+                      className="rounded-lg border border-ivory-300 bg-ivory-50 px-2 py-1 text-[11px] text-ink-800 outline-none focus:border-jade-600"
+                    >
+                      <option value="all">All sources</option>
+                      <option value="cloudify-api-gateway">API Gateway</option>
+                      <option value="cloudify-storage">Object Storage</option>
+                      <option value="manual">Subscription / Manual</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={exportUsageEventsCsv}
+                      disabled={!filteredUsageEvents.length}
+                      className="inline-flex items-center gap-1 rounded-lg border border-ivory-300 bg-white px-2 py-1 text-[11px] text-ink-700 hover:bg-ivory-100 disabled:opacity-50"
+                    >
+                      <Download size={11} /> CSV
+                    </button>
+                  </div>
                 </div>
                 <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
-                  {usageEvents.slice(0, 8).map((ev) => (
+                  {filteredUsageEvents.slice(0, 12).map((ev) => (
                     <div
                       key={ev._id}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ivory-200 bg-ivory-50 px-2.5 py-1.5 text-[11px]"

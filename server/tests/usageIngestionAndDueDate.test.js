@@ -3,7 +3,7 @@ import test from "node:test";
 import mongoose from "mongoose";
 import { summarizeOverdueInvoices } from "../src/routes/analytics.js";
 import { buildInvoiceStatement, defaultDueDate, isInvoiceOverdue, parseDueDate } from "../src/routes/invoices.js";
-import { ingestUsageEvent } from "../src/routes/usage.js";
+import { buildUsageEventFilter, ingestUsageBatch, ingestUsageEvent } from "../src/routes/usage.js";
 
 function createInMemoryBillingModels() {
   const tenantA = new mongoose.Types.ObjectId();
@@ -294,4 +294,81 @@ test("isInvoiceOverdue and summarizeOverdueInvoices classify sent past-due invoi
     count: 1,
     totalPaise: 25_000,
   });
+});
+
+test("buildUsageEventFilter scopes by tenantId and validates period and metering source", () => {
+  assert.deepEqual(buildUsageEventFilter({ tenantId: "t1", period: "2026-12", source: "all" }), {
+    tenantId: "t1",
+    period: "2026-12",
+  });
+  assert.deepEqual(buildUsageEventFilter({ tenantId: "t1", source: "cloudify-storage" }), {
+    tenantId: "t1",
+    source: "cloudify-storage",
+  });
+  assert.throws(
+    () => buildUsageEventFilter({ tenantId: "t1", period: "2026-99" }),
+    (err) => err.statusCode === 400
+  );
+  assert.throws(
+    () => buildUsageEventFilter({ tenantId: "t1", source: "unknown-source" }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("ingestUsageBatch processes multi-event bursts, idempotent replays, and per-item rejections", async () => {
+  const ctx = createInMemoryBillingModels();
+
+  await assert.rejects(
+    () => ingestUsageBatch({ models: ctx.models, tenantId: ctx.tenantId, events: [] }),
+    (err) => err.statusCode === 400
+  );
+
+  const firstBatch = await ingestUsageBatch({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    events: [
+      {
+        eventId: "cld_sim_batch_01",
+        source: "cloudify-api-gateway",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 4,
+        simulated: true,
+      },
+      {
+        eventId: "cld_sim_batch_02",
+        source: "cloudify-storage",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 6,
+        simulated: true,
+      },
+      {
+        eventId: "cld_sim_batch_01",
+        source: "cloudify-api-gateway",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 4,
+        simulated: true,
+      },
+      {
+        eventId: "cld_sim_batch_01",
+        source: "cloudify-api-gateway",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 99,
+        simulated: true,
+      },
+    ],
+  });
+
+  assert.equal(firstBatch.totalReceived, 4);
+  assert.equal(firstBatch.ingestedCount, 2);
+  assert.equal(firstBatch.replayedCount, 1);
+  assert.equal(firstBatch.rejectedCount, 1);
+  assert.equal(ctx.records[0].quantity, 10);
 });
