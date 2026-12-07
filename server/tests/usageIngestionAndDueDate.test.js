@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import mongoose from "mongoose";
 import { summarizeOverdueInvoices } from "../src/routes/analytics.js";
-import { buildInvoiceStatement, defaultDueDate, isInvoiceOverdue, parseDueDate } from "../src/routes/invoices.js";
+import { buildInvoiceStatement, defaultDueDate, discardDraftInvoice, isInvoiceOverdue, parseDueDate } from "../src/routes/invoices.js";
 import { buildUsageEventFilter, ingestUsageBatch, ingestUsageEvent } from "../src/routes/usage.js";
 
 function createInMemoryBillingModels() {
@@ -30,6 +30,17 @@ function createInMemoryBillingModels() {
     Invoice: {
       async exists({ tenantId, customerId, period }) {
         return invoices.some((i) => String(i.tenantId) === String(tenantId) && String(i.customerId) === String(customerId) && i.period === period);
+      },
+      async findOne({ _id, tenantId }) {
+        return invoices.find((i) => String(i._id) === String(_id) && String(i.tenantId) === String(tenantId)) || null;
+      },
+      async findOneAndDelete({ _id, tenantId, status }) {
+        const idx = invoices.findIndex(
+          (i) => String(i._id) === String(_id) && String(i.tenantId) === String(tenantId) && (!status || i.status === status)
+        );
+        if (idx < 0) return null;
+        const [removed] = invoices.splice(idx, 1);
+        return removed;
       },
     },
     UsageEvent: {
@@ -371,4 +382,79 @@ test("ingestUsageBatch processes multi-event bursts, idempotent replays, and per
   assert.equal(firstBatch.replayedCount, 1);
   assert.equal(firstBatch.rejectedCount, 1);
   assert.equal(ctx.records[0].quantity, 10);
+});
+
+test("discardDraftInvoice removes draft invoices, unlocks period for usage, and protects sent/paid/cross-tenant invoices", async () => {
+  const ctx = createInMemoryBillingModels();
+  const draftId = new mongoose.Types.ObjectId();
+  const sentId = new mongoose.Types.ObjectId();
+  const paidId = new mongoose.Types.ObjectId();
+  const otherTenantId = String(new mongoose.Types.ObjectId());
+
+  ctx.invoices.push(
+    { _id: draftId, tenantId: ctx.tenantId, customerId: ctx.customerId, period: "2026-12", status: "draft", totalPaise: 12000 },
+    { _id: sentId, tenantId: ctx.tenantId, customerId: ctx.customerId, period: "2026-11", status: "sent", totalPaise: 24000 },
+    { _id: paidId, tenantId: ctx.tenantId, customerId: ctx.customerId, period: "2026-10", status: "paid", totalPaise: 36000 }
+  );
+
+  await assert.rejects(
+    () => discardDraftInvoice({ models: ctx.models, tenantId: ctx.tenantId, invoiceId: "not-an-id" }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => discardDraftInvoice({ models: ctx.models, tenantId: otherTenantId, invoiceId: String(draftId) }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => discardDraftInvoice({ models: ctx.models, tenantId: ctx.tenantId, invoiceId: String(sentId) }),
+    (err) => err.statusCode === 409
+  );
+
+  await assert.rejects(
+    () => discardDraftInvoice({ models: ctx.models, tenantId: ctx.tenantId, invoiceId: String(paidId) }),
+    (err) => err.statusCode === 409
+  );
+
+  await assert.rejects(
+    () => ingestUsageEvent({
+      models: ctx.models,
+      tenantId: ctx.tenantId,
+      body: {
+        eventId: "cld_sim_while_draft",
+        source: "cloudify-api-gateway",
+        customerId: ctx.customerId,
+        planId: ctx.planId,
+        period: "2026-12",
+        quantity: 5,
+        simulated: true,
+      },
+    }),
+    (err) => err.statusCode === 409
+  );
+
+  const discarded = await discardDraftInvoice({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    invoiceId: String(draftId),
+  });
+  assert.equal(String(discarded._id), String(draftId));
+  assert.equal(ctx.invoices.length, 2);
+
+  const unlockedUsage = await ingestUsageEvent({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    body: {
+      eventId: "cld_sim_after_discard",
+      source: "cloudify-api-gateway",
+      customerId: ctx.customerId,
+      planId: ctx.planId,
+      period: "2026-12",
+      quantity: 5,
+      simulated: true,
+    },
+  });
+  assert.equal(unlockedUsage.replayed, false);
+  assert.equal(unlockedUsage.usageRecord.quantity, 5);
 });

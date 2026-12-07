@@ -144,6 +144,7 @@ export default function BillingPanel({
   const [decryptedInvoices, setDecryptedInvoices] = useState({});
   const [checkoutInvoice, setCheckoutInvoice] = useState(null);
   const [statementInvoice, setStatementInvoice] = useState(null);
+  const [draftToDiscard, setDraftToDiscard] = useState(null);
   const [checkoutMethod, setCheckoutMethod] = useState("upi");
   const [rollbackState, setRollbackState] = useState(null);
   const [error, setError] = useState("");
@@ -620,6 +621,28 @@ export default function BillingPanel({
       );
       setCheckoutInvoice((current) => (current?._id === invoice._id ? null : current));
       setSuccess(`Invoice for ${invoice.displayCustomerName || invoice.customerNameSnapshot} marked as ${nextStatus}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDiscardDraft() {
+    if (!draftToDiscard) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      await apiRequest(`/api/invoices/${draftToDiscard._id}`, {
+        method: "DELETE",
+      });
+      onInvoicesChanged(invoices.filter((item) => item._id !== draftToDiscard._id));
+      if (expandedInvoiceId === draftToDiscard._id) setExpandedInvoiceId("");
+      setSuccess(
+        `Draft invoice for ${draftToDiscard.displayCustomerName || draftToDiscard.customerNameSnapshot} (${draftToDiscard.period}) discarded. Billing period unlocked.`
+      );
+      setDraftToDiscard(null);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -1486,6 +1509,19 @@ export default function BillingPanel({
                         <span>Statement</span>
                       </button>
 
+                      {canManage && invoice.status === "draft" && (
+                        <button
+                          type="button"
+                          onClick={() => setDraftToDiscard(invoice)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 transition disabled:opacity-60"
+                          title="Discard draft invoice and unlock billing period"
+                        >
+                          <Trash2 size={13} />
+                          <span>Discard</span>
+                        </button>
+                      )}
+
                       {/* Advance status action button */}
                       {canManage && invoice.status === "sent" && (
                         <button
@@ -1717,6 +1753,45 @@ export default function BillingPanel({
           invoice={statementInvoice}
           onClose={() => setStatementInvoice(null)}
         />
+      )}
+
+      {draftToDiscard && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="discard-draft-title">
+          <button
+            type="button"
+            onClick={() => setDraftToDiscard(null)}
+            aria-label="Close discard draft dialog"
+            className="fixed inset-0 bg-forest-950/60 backdrop-blur-sm"
+          />
+          <div className="relative w-full max-w-md rounded-2xl border border-ivory-300 bg-white p-6 shadow-modal">
+            <h3 id="discard-draft-title" className="font-display text-base font-bold text-ink-950">
+              Discard Draft Invoice?
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-ink-600">
+              Discarding the <span className="font-mono font-semibold text-ink-900">{draftToDiscard.period}</span> draft invoice for{" "}
+              <span className="font-bold text-ink-900">{draftToDiscard.displayCustomerName || draftToDiscard.customerNameSnapshot}</span>{" "}
+              ({formatMoney(draftToDiscard.totalPaise)}) will remove the draft and unlock this billing period so you can adjust metered usage and regenerate.
+            </p>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDraftToDiscard(null)}
+                disabled={busy}
+                className="rounded-xl border border-ivory-300 px-3.5 py-2 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition disabled:opacity-60"
+              >
+                Keep Draft
+              </button>
+              <button
+                type="button"
+                onClick={confirmDiscardDraft}
+                disabled={busy}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white transition disabled:opacity-60"
+              >
+                {busy ? "Discarding…" : "Confirm Discard"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

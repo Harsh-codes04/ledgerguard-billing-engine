@@ -200,6 +200,73 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
   return res.status(201).json({ invoice });
 });
 
+/**
+ * Discard a tenant-scoped draft invoice so its customer/period unlocks for usage updates.
+ * Sent and paid invoices remain immutable and are rejected with 409.
+ */
+export async function discardDraftInvoice({ models, tenantId, invoiceId }) {
+  const { Invoice } = models;
+  if (!mongoose.isValidObjectId(invoiceId)) {
+    const error = new Error("Invoice was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const existing = await Invoice.findOne({ _id: invoiceId, tenantId });
+  if (!existing) {
+    const error = new Error("Invoice was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (existing.status !== "draft") {
+    const error = new Error("Only draft invoices can be discarded. Sent and paid invoices are immutable.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const deleted = await Invoice.findOneAndDelete({ _id: invoiceId, tenantId, status: "draft" });
+  if (!deleted) {
+    const error = new Error("Invoice status changed while discarding. Refresh and try again.");
+    error.statusCode = 409;
+    throw error;
+  }
+  return deleted;
+}
+
+router.delete("/:invoiceId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { AuditEvent } = req.models;
+  const { invoiceId } = req.params;
+  const tenantId = req.tenantId;
+
+  try {
+    const deleted = await discardDraftInvoice({
+      models: req.models,
+      tenantId,
+      invoiceId,
+    });
+    await recordAuditEvent({
+      AuditEvent,
+      req,
+      action: "INVOICE_DRAFT_DISCARDED",
+      resource: "invoices",
+      resourceId: deleted._id,
+      payload: {
+        invoiceId: deleted._id,
+        customerId: deleted.customerId,
+        period: deleted.period,
+        totalPaise: deleted.totalPaise,
+      },
+    });
+    publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "deleted" });
+    return res.json({ message: "Draft invoice discarded and billing period unlocked.", invoiceId: deleted._id });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
+});
+
 router.patch("/:invoiceId/status", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
   const { Invoice, LedgerEntry, AuditEvent } = req.models;
   const { invoiceId } = req.params;
