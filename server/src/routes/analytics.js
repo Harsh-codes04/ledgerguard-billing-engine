@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../middleware/authMiddleware.js";
 import { tenantDbMiddleware } from "../middleware/tenantDbMiddleware.js";
+import { isInvoiceOverdue } from "./invoices.js";
 
 const router = Router();
 router.use(authMiddleware);
@@ -25,6 +26,21 @@ export function computeTierUtilization(planTier = "STARTER", unitsUsed = 0, budg
   };
 }
 
+/**
+ * Aggregate count and total paise for sent invoices whose due date has passed.
+ */
+export function summarizeOverdueInvoices(invoices = [], now = new Date()) {
+  let count = 0;
+  let totalPaise = 0;
+  for (const invoice of invoices) {
+    if (isInvoiceOverdue(invoice, now)) {
+      count += 1;
+      totalPaise += Number(invoice.totalPaise) || 0;
+    }
+  }
+  return { count, totalPaise };
+}
+
 function recentPeriods(endPeriod, count = 6) {
   const [year, month] = endPeriod.split("-").map(Number);
   return Array.from({ length: count }, (_, index) => {
@@ -45,7 +61,7 @@ router.get("/summary", async (req, res) => {
   const periods = recentPeriods(period);
   const queryStarted = performance.now();
 
-  const [invoiceGroups, usageGroups, resourceGroups, customerCount, activePlanCount, paymentCount] = await Promise.all([
+  const [invoiceGroups, usageGroups, resourceGroups, overdueAgg, customerCount, activePlanCount, paymentCount] = await Promise.all([
     Invoice.aggregate([
       { $match: { tenantId, period: { $in: periods } } },
       {
@@ -76,6 +92,16 @@ router.get("/summary", async (req, res) => {
         },
       },
       { $sort: { billedPaise: -1 } },
+    ]),
+    Invoice.aggregate([
+      { $match: { tenantId, status: "sent", dueDate: { $lt: currentDate } } },
+      {
+        $group: {
+          _id: null,
+          count: { $sum: 1 },
+          totalPaise: { $sum: "$totalPaise" },
+        },
+      },
     ]),
     Customer.countDocuments({ tenantId }),
     Plan.countDocuments({ tenantId, active: true }),
@@ -120,11 +146,16 @@ router.get("/summary", async (req, res) => {
     current.usageBilledPaise
   );
 
+  const overdue = overdueAgg[0]
+    ? { count: overdueAgg[0].count, totalPaise: overdueAgg[0].totalPaise }
+    : { count: 0, totalPaise: 0 };
+
   return res.json({
     period: current.period,
     customerCount,
     activePlanCount,
     paymentCount,
+    overdue,
     currentMonthUsage: { units: current.usageUnits, billedPaise: current.usageBilledPaise },
     resourceBreakdown,
     tierLimits,

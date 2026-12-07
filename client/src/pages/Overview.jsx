@@ -9,6 +9,7 @@ import {
   Check,
   Database,
   Lock,
+  LockKeyhole,
   Plus,
   ReceiptText,
   RefreshCw,
@@ -19,6 +20,7 @@ import { Link } from "react-router-dom";
 import { apiRequest } from "../api.js";
 import { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
+import { useVault } from "../context/VaultContext.jsx";
 import { formatMoney } from "../format.js";
 
 const BillingHistoryChart = lazy(() => import("../components/BillingHistoryChart.jsx"));
@@ -90,11 +92,14 @@ function StatusBadge({ status }) {
 
 export default function Overview() {
   const { user, tenant, workspaceSocket, realtimeStatus, updateWorkspaceTier } = useAuth();
+  const { isUnlocked, decrypt } = useVault();
   const now = new Date();
   const dashboardPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [summary, setSummary] = useState({ customers: [], plans: [], invoices: [] });
+  const [decryptedInvoiceNames, setDecryptedInvoiceNames] = useState({});
   const [analytics, setAnalytics] = useState({
     history: [],
+    overdue: { count: 0, totalPaise: 0 },
     currentMonthUsage: { units: 0, billedPaise: 0 },
     resourceBreakdown: [],
     tierLimits: null,
@@ -154,6 +159,32 @@ export default function Overview() {
     return () => workspaceSocket.off("workspace:changed", refreshSummary);
   }, [workspaceSocket]);
 
+  useEffect(() => {
+    let active = true;
+    if (!isUnlocked) {
+      setDecryptedInvoiceNames({});
+      return undefined;
+    }
+
+    const encrypted = summary.invoices.filter((inv) => inv.encryptedEnvelope?.ciphertextBase64);
+    if (!encrypted.length) return undefined;
+
+    Promise.all(
+      encrypted.map(async (inv) => {
+        try {
+          const plain = await decrypt(inv.encryptedEnvelope.ciphertextBase64, inv.encryptedEnvelope.ivBase64);
+          return [inv._id, plain?.customerName || ""];
+        } catch {
+          return [inv._id, ""];
+        }
+      })
+    ).then((entries) => {
+      if (active) setDecryptedInvoiceNames(Object.fromEntries(entries));
+    });
+
+    return () => { active = false; };
+  }, [summary.invoices, isUnlocked, decrypt]);
+
   const totals = useMemo(() => {
     const paid = summary.invoices.filter((invoice) => invoice.status === "paid");
     const open = summary.invoices.filter((invoice) => invoice.status !== "paid");
@@ -197,8 +228,20 @@ export default function Overview() {
   const recentInvoices = useMemo(() => {
     return [...summary.invoices]
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      .slice(0, 5);
-  }, [summary.invoices]);
+      .slice(0, 5)
+      .map((invoice) => {
+        const hasEnvelope = Boolean(invoice.encryptedEnvelope?.ciphertextBase64);
+        const decryptedName = decryptedInvoiceNames[invoice._id];
+        return {
+          ...invoice,
+          hasEnvelope,
+          isDecrypted: Boolean(decryptedName),
+          displayCustomerName: hasEnvelope
+            ? (decryptedName || "Encrypted Customer (Unlock Vault)")
+            : invoice.customerNameSnapshot,
+        };
+      });
+  }, [summary.invoices, decryptedInvoiceNames]);
 
   const billingChartData = useMemo(() => ({
     labels: (analytics.history || []).map((row) =>
@@ -344,7 +387,13 @@ export default function Overview() {
           subtext={loading ? "Computing…" : `${totals.openCount} unpaid invoice${totals.openCount === 1 ? "" : "s"}`}
           icon={ArrowUpRight}
           tint="champagne"
-          badge={totals.openCount > 0 ? "Pending" : "All cleared"}
+          badge={
+            analytics.overdue?.count > 0
+              ? `${analytics.overdue.count} overdue`
+              : totals.openCount > 0
+              ? "Pending"
+              : "All cleared"
+          }
         />
         <MetricCard
           label="Collected Total"
@@ -613,8 +662,20 @@ export default function Overview() {
                       <ReceiptText size={16} />
                     </span>
                     <div className="min-w-0">
-                      <p className="truncate font-semibold text-sm text-ink-900">
-                        {invoice.customerNameSnapshot}
+                      <p className="flex items-center gap-2 truncate font-semibold text-sm text-ink-900">
+                        <span className="truncate">{invoice.displayCustomerName}</span>
+                        {invoice.hasEnvelope && (
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase ${
+                              invoice.isDecrypted
+                                ? "border-jade-300 bg-jade-50 text-jade-800"
+                                : "border-champagne-300 bg-champagne-50 text-champagne-800"
+                            }`}
+                          >
+                            {invoice.isDecrypted ? <ShieldCheck size={10} /> : <LockKeyhole size={10} />}
+                            {invoice.isDecrypted ? "ZK" : "Locked"}
+                          </span>
+                        )}
                       </p>
                       <p className="text-xs text-ink-500">
                         Period: <span className="font-mono text-ink-700">{invoice.period}</span> · {invoice.lineItems?.length || 0} line item{invoice.lineItems?.length === 1 ? "" : "s"}

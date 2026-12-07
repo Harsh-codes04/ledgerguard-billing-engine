@@ -45,6 +45,10 @@ export default function InvoicesPage() {
   const stats = useMemo(() => {
     const paid = data.invoices.filter((i) => i.status === "paid");
     const open = data.invoices.filter((i) => i.status !== "paid");
+    const now = Date.now();
+    const overdueCount = open.filter(
+      (i) => i.status === "sent" && i.dueDate && new Date(i.dueDate).getTime() < now
+    ).length;
     const paidTotal = paid.reduce((sum, i) => sum + (i.totalPaise || 0), 0);
     const openTotal = open.reduce((sum, i) => sum + (i.totalPaise || 0), 0);
     return {
@@ -53,6 +57,7 @@ export default function InvoicesPage() {
       paidCount: paid.length,
       openTotal,
       openCount: open.length,
+      overdueCount,
     };
   }, [data.invoices]);
 
@@ -75,7 +80,10 @@ export default function InvoicesPage() {
         <div className="flex flex-wrap items-center gap-3">
           <div className="inline-flex items-center gap-2 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card">
             <ReceiptText size={16} className="text-jade-700" />
-            <span>{stats.totalCount} invoices ({stats.openCount} open)</span>
+            <span>
+              {stats.totalCount} invoices ({stats.openCount} open
+              {stats.overdueCount > 0 ? ` · ${stats.overdueCount} overdue` : ""})
+            </span>
           </div>
           <div className="inline-flex items-center gap-2 rounded-xl border border-ivory-300 bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 shadow-card">
             <span className="font-mono text-champagne-700 font-bold">₹</span>

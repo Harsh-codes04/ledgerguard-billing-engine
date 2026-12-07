@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import mongoose from "mongoose";
-import { buildInvoiceStatement, defaultDueDate, parseDueDate } from "../src/routes/invoices.js";
+import { summarizeOverdueInvoices } from "../src/routes/analytics.js";
+import { buildInvoiceStatement, defaultDueDate, isInvoiceOverdue, parseDueDate } from "../src/routes/invoices.js";
 import { ingestUsageEvent } from "../src/routes/usage.js";
 
 function createInMemoryBillingModels() {
@@ -272,4 +273,25 @@ test("buildInvoiceStatement formats statement number, overdue state, ZK masking,
   assert.equal(paidStmt.isOverdue, false);
   assert.equal(paidStmt.customer.email, "billing@northstar.example");
   assert.equal(paidStmt.paymentReceipt.ledgerEntryId, String(ledgerId));
+});
+
+test("isInvoiceOverdue and summarizeOverdueInvoices classify sent past-due invoices only", () => {
+  const now = new Date("2026-12-07T12:00:00.000Z");
+  const invoices = [
+    { status: "sent", dueDate: "2026-12-01T23:59:59.999Z", totalPaise: 25_000 },
+    { status: "sent", dueDate: "2026-12-15T23:59:59.999Z", totalPaise: 40_000 },
+    { status: "draft", dueDate: "2026-11-15T23:59:59.999Z", totalPaise: 15_000 },
+    { status: "paid", dueDate: "2026-11-15T23:59:59.999Z", totalPaise: 50_000 },
+  ];
+
+  assert.equal(isInvoiceOverdue(invoices[0], now), true);
+  assert.equal(isInvoiceOverdue(invoices[1], now), false);
+  assert.equal(isInvoiceOverdue(invoices[2], now), false);
+  assert.equal(isInvoiceOverdue(invoices[3], now), false);
+  assert.equal(isInvoiceOverdue({ status: "sent", dueDate: "invalid" }, now), false);
+
+  assert.deepEqual(summarizeOverdueInvoices(invoices, now), {
+    count: 1,
+    totalPaise: 25_000,
+  });
 });

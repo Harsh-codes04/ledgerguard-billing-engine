@@ -282,7 +282,8 @@ export default function BillingPanel({
           .toLowerCase()
           .includes(query);
       const matchesStatus =
-        invoiceStatus === "all" || invoice.status === invoiceStatus;
+        invoiceStatus === "all" ||
+        (invoiceStatus === "overdue" ? isInvoiceOverdue(invoice) : invoice.status === invoiceStatus);
       return matchesSearch && matchesStatus;
     });
   }, [resolvedInvoices, invoiceSearch, invoiceStatus]);
@@ -560,14 +561,16 @@ export default function BillingPanel({
   }
 
   function exportInvoices() {
-    const headings = ["Invoice ID", "Customer", "Billing period", "Status", "Due date", "Total (INR)", "Line items"];
+    const headings = ["Invoice ID", "Customer", "Billing period", "Status", "Overdue", "Due date", "Total (INR)", "ZK Encrypted", "Line items"];
     const rows = filteredInvoices.map((invoice) => [
       invoice._id,
-      invoice.customerNameSnapshot,
+      invoice.displayCustomerName,
       invoice.period,
       invoice.status,
+      isInvoiceOverdue(invoice) ? "YES" : "NO",
       invoice.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : "",
       (invoice.totalPaise / 100).toFixed(2),
+      invoice.hasEnvelope ? "YES" : "NO",
       (invoice.lineItems || [])
         .map((line) => `${line.description}: ${line.quantity} ${line.unitLabel}`)
         .join("; "),
@@ -1270,7 +1273,7 @@ export default function BillingPanel({
 
             {/* Status Tabs */}
             <div className="flex items-center rounded-xl border border-ivory-300 bg-ivory-50 p-1 text-xs">
-              {["all", "draft", "sent", "paid"].map((status) => (
+              {["all", "draft", "sent", "overdue", "paid"].map((status) => (
                 <button
                   key={status}
                   type="button"

@@ -49,12 +49,16 @@ export function parseDueDate(dueDateInput) {
   return Number.isNaN(parsed.getTime()) ? "invalid" : parsed;
 }
 
+export function isInvoiceOverdue(invoice, now = new Date()) {
+  if (!invoice || invoice.status !== "sent" || !invoice.dueDate) {
+    return false;
+  }
+  const dueTime = new Date(invoice.dueDate).getTime();
+  return !Number.isNaN(dueTime) && dueTime < now.getTime();
+}
+
 export function buildInvoiceStatement({ invoice, customer = null, tenant = null, ledgerEntry = null, now = new Date() }) {
-  const isOverdue = Boolean(
-    invoice.status === "sent" &&
-    invoice.dueDate &&
-    new Date(invoice.dueDate).getTime() < now.getTime()
-  );
+  const isOverdue = isInvoiceOverdue(invoice, now);
   return {
     invoiceId: String(invoice._id),
     statementNumber: `LG-${invoice.period.replace("-", "")}-${String(invoice._id).slice(-6).toUpperCase()}`,
