@@ -13,7 +13,7 @@ import {
   validateAnalyticsPeriod,
 } from "../src/routes/analytics.js";
 import { buildAuditFilter } from "../src/routes/audit.js";
-import { buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
+import { buildCustomerFilter, buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
 import { togglePlanActive } from "../src/routes/plans.js";
@@ -699,4 +699,24 @@ test("buildAnalyticsHistory and formatResourceBreakdown normalize aggregation bu
     { planName: "API Calls", unitLabel: "1k calls", units: 80, billedPaise: 40_000 },
     { planName: "Unknown Plan", unitLabel: "unit", units: 5, billedPaise: 2_500 },
   ]);
+});
+
+test("buildCustomerFilter scopes by tenantId and validates/normalizes 64-char hex ZK blindIndex", () => {
+  assert.deepEqual(buildCustomerFilter({ tenantId: "tenant-1" }), { tenantId: "tenant-1" });
+  assert.deepEqual(buildCustomerFilter({ tenantId: "tenant-1", blindIndex: "   " }), { tenantId: "tenant-1" });
+
+  const sampleHex = "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90";
+  assert.deepEqual(buildCustomerFilter({ tenantId: "tenant-1", blindIndex: ` ${sampleHex} ` }), {
+    tenantId: "tenant-1",
+    "encryptedEnvelope.blindIndex": sampleHex.toLowerCase(),
+  });
+
+  assert.throws(
+    () => buildCustomerFilter({ tenantId: "tenant-1", blindIndex: "not-a-hex-tag" }),
+    (err) => err.statusCode === 400
+  );
+  assert.throws(
+    () => buildCustomerFilter({ tenantId: "tenant-1", blindIndex: "abcd1234" }),
+    (err) => err.statusCode === 400
+  );
 });

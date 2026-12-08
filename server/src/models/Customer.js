@@ -26,4 +26,6 @@ export const customerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+customerSchema.index({ tenantId: 1, "encryptedEnvelope.blindIndex": 1 });
+
 export default mongoose.models.Customer || mongoose.model("Customer", customerSchema);

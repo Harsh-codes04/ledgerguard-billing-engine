@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Building2,
   Check,
+  Download,
   LockKeyhole,
   Mail,
   Pencil,
@@ -17,6 +18,7 @@ import { apiRequest } from "../api.js";
 import ReadOnlyRoleNotice, { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useVault } from "../context/VaultContext.jsx";
+import { downloadCsvFile } from "../format.js";
 
 export default function CustomersPage() {
   const { user, workspaceSocket } = useAuth();
@@ -26,6 +28,8 @@ export default function CustomersPage() {
   const [decryptedById, setDecryptedById] = useState({});
   const [fields, setFields] = useState({ name: "", email: "" });
   const [search, setSearch] = useState("");
+  const [blindLookupQuery, setBlindLookupQuery] = useState("");
+  const [activeBlindTag, setActiveBlindTag] = useState("");
   const [notice, setNotice] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -37,14 +41,16 @@ export default function CustomersPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiRequest("/api/customers", { signal: controller.signal })
+    setLoading(true);
+    const query = activeBlindTag ? `?blindIndex=${encodeURIComponent(activeBlindTag)}` : "";
+    apiRequest(`/api/customers${query}`, { signal: controller.signal })
       .then((data) => setCustomers(data.customers || []))
       .catch((error) => {
         if (error.name !== "AbortError") setNotice({ type: "error", text: error.message });
       })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, [refreshKey]);
+  }, [refreshKey, activeBlindTag]);
 
   useEffect(() => {
     if (!workspaceSocket) return undefined;
@@ -59,6 +65,7 @@ export default function CustomersPage() {
     let active = true;
     if (!isUnlocked) {
       setDecryptedById({});
+      setActiveBlindTag("");
       return undefined;
     }
 
@@ -201,6 +208,41 @@ export default function CustomersPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function runBlindIndexLookup(event) {
+    event.preventDefault();
+    const cleanQuery = blindLookupQuery.trim();
+    if (!cleanQuery || !isUnlocked) return;
+    setNotice(null);
+    try {
+      const tag = await blindIndex(cleanQuery);
+      setActiveBlindTag(tag);
+    } catch (error) {
+      setNotice({ type: "error", text: error.message });
+    }
+  }
+
+  function clearBlindIndexLookup() {
+    setBlindLookupQuery("");
+    setActiveBlindTag("");
+  }
+
+  function exportCustomersCsv() {
+    const headings = ["Customer ID", "Name", "Email", "ZK Encrypted", "Blind Index", "Created At"];
+    const rows = filteredCustomers.map((customer) => [
+      customer._id,
+      customer.hasEnvelope && !customer.isDecrypted ? "Encrypted Customer" : customer.displayName,
+      customer.displayEmail || "",
+      customer.hasEnvelope ? "YES" : "NO",
+      customer.encryptedEnvelope?.blindIndex || "",
+      customer.createdAt || "",
+    ]);
+    downloadCsvFile({
+      filename: `ledgerguard-customers-${new Date().toISOString().slice(0, 10)}.csv`,
+      headings,
+      rows,
+    });
   }
 
   async function confirmRemoveCustomer() {
@@ -381,32 +423,107 @@ export default function CustomersPage() {
               </h2>
             </div>
 
-            {/* Search Input */}
-            <div className="relative w-full sm:w-64">
-              <Search
-                size={15}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
-              />
-              <input
-                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 py-2 pl-9 pr-8 text-xs text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
-                type="search"
-                placeholder="Search by name or email…"
-                aria-label="Search customers"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-700"
-                  aria-label="Clear search"
-                >
-                  <X size={14} />
-                </button>
-              )}
+            {/* Search & Export Toolbar */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <search className="relative w-full sm:w-60">
+                <Search
+                  size={15}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
+                  aria-hidden="true"
+                />
+                <input
+                  className="w-full rounded-xl border border-ivory-300 bg-ivory-50 py-2 pl-9 pr-8 text-xs text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+                  type="search"
+                  placeholder="Filter loaded list…"
+                  aria-label="Filter loaded customers by name or email"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-700"
+                    aria-label="Clear filter"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </search>
+              <button
+                type="button"
+                onClick={exportCustomersCsv}
+                disabled={!filteredCustomers.length}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-ivory-300 bg-white px-3 py-1.5 text-xs font-semibold text-ink-700 shadow-sm transition hover:bg-ivory-200 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>Export CSV</span>
+              </button>
             </div>
           </div>
+
+          {isUnlocked && (
+            <search className="mt-4 rounded-xl border border-jade-200 bg-jade-50/50 p-3.5">
+              <form
+                onSubmit={runBlindIndexLookup}
+                className="flex flex-col gap-2.5 sm:flex-row sm:items-end"
+                aria-labelledby="zk-blind-lookup-label"
+              >
+                <div className="flex-1">
+                  <label
+                    id="zk-blind-lookup-label"
+                    htmlFor="zk-blind-lookup"
+                    className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-jade-900"
+                  >
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    ZK Blind-Index Server Lookup
+                  </label>
+                  <p id="zk-blind-help" className="mt-0.5 text-[11px] text-ink-600">
+                    Hashes an exact email (or name if blank) into HMAC-SHA256 in browser RAM before querying the server.
+                  </p>
+                  <input
+                    id="zk-blind-lookup"
+                    name="blindLookup"
+                    type="search"
+                    aria-describedby="zk-blind-help"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    value={blindLookupQuery}
+                    onChange={(event) => setBlindLookupQuery(event.target.value)}
+                    placeholder="Exact billing email (e.g. billing@acme.com)"
+                    className="mt-1.5 w-full rounded-xl border border-jade-200 bg-white px-3 py-2 text-xs text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-jade-600 focus:ring-2 focus:ring-jade-500/20"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={!blindLookupQuery.trim() || loading}
+                    className="inline-flex min-h-[36px] items-center justify-center rounded-xl bg-jade-700 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-jade-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Lookup Tag
+                  </button>
+                  {activeBlindTag && (
+                    <button
+                      type="button"
+                      onClick={clearBlindIndexLookup}
+                      className="inline-flex min-h-[36px] items-center justify-center rounded-xl border border-ivory-300 bg-white px-3 py-2 text-xs font-semibold text-ink-700 transition hover:bg-ivory-100"
+                    >
+                      Show All
+                    </button>
+                  )}
+                </div>
+              </form>
+              {activeBlindTag && (
+                <p className="mt-2 font-mono text-[11px] text-jade-900" role="status" aria-live="polite">
+                  Server matched blind index <span className="font-bold">{activeBlindTag.slice(0, 16)}…</span> ({customers.length} record{customers.length === 1 ? "" : "s"}).
+                </p>
+              )}
+            </search>
+          )}
 
           {loading ? (
             <div className="py-16 text-center">
@@ -503,20 +620,25 @@ export default function CustomersPage() {
                 <UsersRound size={22} />
               </div>
               <p className="mt-3 text-sm font-semibold text-ink-800">
-                {search ? "No matching customers found" : "No customers registered yet"}
+                {search || activeBlindTag ? "No matching customers found" : "No customers registered yet"}
               </p>
               <p className="mt-1 text-xs text-ink-500 max-w-sm mx-auto">
-                {search
+                {activeBlindTag
+                  ? "No encrypted customer matched that exact HMAC-SHA256 blind index tag."
+                  : search
                   ? `No customer matches the query “${search}”. Check spelling or clear search.`
                   : "Add your first client profile using the form to start tracking subscriptions and usage."}
               </p>
-              {search && (
+              {(search || activeBlindTag) && (
                 <button
                   type="button"
-                  onClick={() => setSearch("")}
+                  onClick={() => {
+                    setSearch("");
+                    if (activeBlindTag) clearBlindIndexLookup();
+                  }}
                   className="mt-3 text-xs font-semibold text-jade-700 hover:underline"
                 >
-                  Clear filter
+                  {activeBlindTag ? "Show all customers" : "Clear filter"}
                 </button>
               )}
             </div>

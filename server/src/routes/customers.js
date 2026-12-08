@@ -54,9 +54,36 @@ export function buildCustomerPayload(body = {}) {
   return { name, email, encryptedEnvelope: envelope };
 }
 
+/**
+ * Build a tenant-scoped customer query filter with optional exact-match HMAC blind-index lookup.
+ */
+export function buildCustomerFilter({ tenantId, blindIndex } = {}) {
+  const filter = { tenantId };
+  const cleanBlindIndex = blindIndex === undefined || blindIndex === null ? "" : String(blindIndex).trim();
+  if (cleanBlindIndex) {
+    if (!/^[0-9a-f]{64}$/i.test(cleanBlindIndex)) {
+      const error = new Error("Provide a valid 64-character hex blind index.");
+      error.statusCode = 400;
+      throw error;
+    }
+    filter["encryptedEnvelope.blindIndex"] = cleanBlindIndex.toLowerCase();
+  }
+  return filter;
+}
+
 router.get("/", async (req, res) => {
   const { Customer } = req.models;
-  const customers = await Customer.find({ tenantId: req.user.tenantId })
+  let filter;
+  try {
+    filter = buildCustomerFilter({
+      tenantId: req.user.tenantId,
+      blindIndex: req.query.blindIndex,
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
+  }
+
+  const customers = await Customer.find(filter)
     .sort({ name: 1 })
     .select("name email encryptedEnvelope createdAt");
   return res.json({ customers });
