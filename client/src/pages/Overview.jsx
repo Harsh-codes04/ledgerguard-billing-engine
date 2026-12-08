@@ -7,7 +7,10 @@ import {
   BarChart3,
   Boxes,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Database,
+  Download,
   Lock,
   LockKeyhole,
   Plus,
@@ -21,7 +24,7 @@ import { apiRequest } from "../api.js";
 import { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useVault } from "../context/VaultContext.jsx";
-import { formatMoney } from "../format.js";
+import { downloadCsvFile, formatMoney } from "../format.js";
 
 const BillingHistoryChart = lazy(() => import("../components/BillingHistoryChart.jsx"));
 const ResourceBreakdownChart = lazy(() => import("../components/ResourceBreakdownChart.jsx"));
@@ -90,11 +93,22 @@ function StatusBadge({ status }) {
   );
 }
 
+function currentUtcPeriod() {
+  const now = new Date();
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function shiftPeriod(periodStr, deltaMonths) {
+  const [year, month] = periodStr.split("-").map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1 + deltaMonths, 1));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 export default function Overview() {
   const { user, tenant, workspaceSocket, realtimeStatus, updateWorkspaceTier } = useAuth();
   const { isUnlocked, decrypt } = useVault();
-  const now = new Date();
-  const dashboardPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const defaultPeriod = useMemo(() => currentUtcPeriod(), []);
+  const [dashboardPeriod, setDashboardPeriod] = useState(defaultPeriod);
   const [summary, setSummary] = useState({ customers: [], plans: [], invoices: [] });
   const [decryptedInvoiceNames, setDecryptedInvoiceNames] = useState({});
   const [analytics, setAnalytics] = useState({
@@ -243,9 +257,35 @@ export default function Overview() {
       });
   }, [summary.invoices, decryptedInvoiceNames]);
 
+  function exportHistoryCsv() {
+    const historyRows = analytics.history || [];
+    if (!historyRows.length) return;
+    downloadCsvFile({
+      filename: `ledgerguard-analytics-${dashboardPeriod}.csv`,
+      headings: [
+        "Period",
+        "Invoices",
+        "Total Billed (INR)",
+        "Collected (INR)",
+        "Outstanding (INR)",
+        "Metered Units",
+        "Usage Value (INR)",
+      ],
+      rows: historyRows.map((row) => [
+        row.period,
+        row.invoiceCount || 0,
+        ((row.totalPaise || 0) / 100).toFixed(2),
+        ((row.paidPaise || 0) / 100).toFixed(2),
+        ((row.outstandingPaise || 0) / 100).toFixed(2),
+        row.usageUnits || 0,
+        ((row.usageBilledPaise || 0) / 100).toFixed(2),
+      ]),
+    });
+  }
+
   const billingChartData = useMemo(() => ({
     labels: (analytics.history || []).map((row) =>
-      new Date(`${row.period}-01T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" })
+      new Date(`${row.period}-01T00:00:00Z`).toLocaleDateString("en", { month: "short", year: "2-digit", timeZone: "UTC" })
     ),
     datasets: [
       {
@@ -412,10 +452,58 @@ export default function Overview() {
               <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">Historical scope</p>
               <h2 className="mt-1 font-display text-lg font-bold text-ink-950">Six-month billing activity</h2>
             </div>
-            <span className="inline-flex items-center gap-2 rounded-full border border-ivory-300 bg-ivory-100 px-3 py-1 text-[11px] font-semibold text-ink-600">
-              <span className="h-2 w-2 rounded-full bg-jade-600" /> Collected
-              <span className="ml-1 h-2 w-2 rounded-full bg-champagne-500" /> Outstanding
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 rounded-xl border border-ivory-300 bg-ivory-50 p-1">
+                <button
+                  type="button"
+                  onClick={() => setDashboardPeriod((prev) => shiftPeriod(prev, -1))}
+                  aria-label="Previous billing month"
+                  className="rounded-lg p-1 text-ink-600 transition hover:bg-white hover:text-ink-950"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <input
+                  type="month"
+                  aria-label="Analytics billing month"
+                  value={dashboardPeriod}
+                  onChange={(event) => {
+                    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(event.target.value)) {
+                      setDashboardPeriod(event.target.value);
+                    }
+                  }}
+                  className="bg-transparent px-1.5 text-xs font-mono font-semibold text-ink-900 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setDashboardPeriod((prev) => shiftPeriod(prev, 1))}
+                  aria-label="Next billing month"
+                  className="rounded-lg p-1 text-ink-600 transition hover:bg-white hover:text-ink-950"
+                >
+                  <ChevronRight size={14} />
+                </button>
+                {dashboardPeriod !== defaultPeriod && (
+                  <button
+                    type="button"
+                    onClick={() => setDashboardPeriod(defaultPeriod)}
+                    className="rounded-lg bg-white px-2 py-0.5 text-[10px] font-bold text-jade-700 shadow-sm hover:bg-jade-50"
+                  >
+                    Current
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={exportHistoryCsv}
+                disabled={!analytics.history?.length}
+                className="inline-flex items-center gap-1 rounded-xl border border-ivory-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink-700 transition hover:bg-ivory-100 disabled:opacity-50"
+              >
+                <Download size={12} /> CSV
+              </button>
+              <span className="inline-flex items-center gap-2 rounded-full border border-ivory-300 bg-ivory-100 px-3 py-1 text-[11px] font-semibold text-ink-600">
+                <span className="h-2 w-2 rounded-full bg-jade-600" /> Collected
+                <span className="ml-1 h-2 w-2 rounded-full bg-champagne-500" /> Outstanding
+              </span>
+            </div>
           </div>
 
           {loading ? (
@@ -544,7 +632,14 @@ export default function Overview() {
                   {formatMoney(analytics.tierLimits?.budgetUsedPaise || 0)} / {formatMoney(analytics.tierLimits?.monthlyBudgetPaise || 5000000)}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-ivory-200">
+              <div
+                className="h-2 w-full overflow-hidden rounded-full bg-ivory-200"
+                role="progressbar"
+                aria-label="Monthly expenditure limit utilization"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={analytics.tierLimits?.budgetUtilizationPct || 0}
+              >
                 <div
                   className="h-full rounded-full bg-jade-600 transition-all duration-300"
                   style={{ width: `${analytics.tierLimits?.budgetUtilizationPct || 0}%` }}
@@ -562,7 +657,14 @@ export default function Overview() {
                   {(analytics.tierLimits?.unitsUsed || 0).toLocaleString()} / {(analytics.tierLimits?.monthlyUnitsLimit || 50000).toLocaleString()}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-ivory-200">
+              <div
+                className="h-2 w-full overflow-hidden rounded-full bg-ivory-200"
+                role="progressbar"
+                aria-label="Metered units quota utilization"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={analytics.tierLimits?.unitsUtilizationPct || 0}
+              >
                 <div
                   className="h-full rounded-full bg-champagne-500 transition-all duration-300"
                   style={{ width: `${analytics.tierLimits?.unitsUtilizationPct || 0}%` }}
@@ -731,7 +833,14 @@ export default function Overview() {
 
           {/* Progress bar with jade and champagne finish */}
           <div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-ivory-200">
+            <div
+              className="h-2 w-full overflow-hidden rounded-full bg-ivory-200"
+              role="progressbar"
+              aria-label="Workspace billing readiness"
+              aria-valuemin={0}
+              aria-valuemax={checklist.length}
+              aria-valuenow={completedCount}
+            >
               <div
                 className="h-full rounded-full bg-jade-600 transition-all duration-300"
                 style={{ width: `${(completedCount / checklist.length) * 100}%` }}

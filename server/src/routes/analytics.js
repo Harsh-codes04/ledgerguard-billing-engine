@@ -41,22 +41,91 @@ export function summarizeOverdueInvoices(invoices = [], now = new Date()) {
   return { count, totalPaise };
 }
 
-function recentPeriods(endPeriod, count = 6) {
-  const [year, month] = endPeriod.split("-").map(Number);
-  return Array.from({ length: count }, (_, index) => {
-    const date = new Date(Date.UTC(year, month - 1 - (count - index - 1), 1));
+const VALID_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Validate an optional YYYY-MM analytics period, defaulting to the current UTC month.
+ */
+export function validateAnalyticsPeriod(requestedPeriod, now = new Date()) {
+  const clean = String(requestedPeriod ?? "").trim();
+  const period = clean || `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  if (!VALID_PERIOD_RE.test(period)) {
+    const error = new Error("Choose a billing month in YYYY-MM format.");
+    error.statusCode = 400;
+    throw error;
+  }
+  return period;
+}
+
+/**
+ * Return an ascending list of YYYY-MM periods ending at endPeriod.
+ */
+export function recentPeriods(endPeriod, count = 6) {
+  const validEnd = validateAnalyticsPeriod(endPeriod);
+  const safeCount = Math.max(1, Math.min(24, Number(count) || 6));
+  const [year, month] = validEnd.split("-").map(Number);
+  return Array.from({ length: safeCount }, (_, index) => {
+    const date = new Date(Date.UTC(year, month - 1 - (safeCount - index - 1), 1));
     return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
   });
+}
+
+/**
+ * Merge invoice and metered-usage aggregation buckets across a fixed period window.
+ */
+export function buildAnalyticsHistory({ periods = [], invoiceGroups = [], usageGroups = [] }) {
+  const invoicesByPeriod = new Map();
+  for (const group of invoiceGroups) {
+    const groupPeriod = group._id?.period;
+    if (!groupPeriod) continue;
+    if (!invoicesByPeriod.has(groupPeriod)) {
+      invoicesByPeriod.set(groupPeriod, { invoiceCount: 0, totalPaise: 0, paidPaise: 0 });
+    }
+    const row = invoicesByPeriod.get(groupPeriod);
+    row.invoiceCount += Number(group.count) || 0;
+    row.totalPaise += Number(group.amountPaise) || 0;
+    if (group._id.status === "paid") row.paidPaise += Number(group.amountPaise) || 0;
+  }
+  const usageByPeriod = new Map(usageGroups.map((group) => [group._id, group]));
+
+  return periods.map((itemPeriod) => {
+    const invoiceTotals = invoicesByPeriod.get(itemPeriod) || { invoiceCount: 0, totalPaise: 0, paidPaise: 0 };
+    const usage = usageByPeriod.get(itemPeriod) || { units: 0, billedPaise: 0 };
+    const usageUnits = Number(usage.units) || 0;
+    const usageBilledPaise = Number(usage.billedPaise) || 0;
+    return {
+      period: itemPeriod,
+      invoiceCount: invoiceTotals.invoiceCount,
+      totalPaise: invoiceTotals.totalPaise,
+      paidPaise: invoiceTotals.paidPaise,
+      outstandingPaise: invoiceTotals.totalPaise - invoiceTotals.paidPaise,
+      usageUnits,
+      usageBilledPaise,
+    };
+  });
+}
+
+/**
+ * Normalize MongoDB usage aggregation buckets into plan cost breakdown rows.
+ */
+export function formatResourceBreakdown(resourceGroups = []) {
+  return resourceGroups.map((group) => ({
+    planName: group._id?.planName || "Unknown Plan",
+    unitLabel: group._id?.unitLabel || "unit",
+    units: Number(group.units) || 0,
+    billedPaise: Number(group.billedPaise) || 0,
+  }));
 }
 
 router.get("/summary", async (req, res) => {
   const { Customer, Plan, UsageRecord, Invoice, LedgerEntry } = req.models;
   const tenantId = req.authUser.tenantId;
-  const requestedPeriod = String(req.query.period || "");
   const currentDate = new Date();
-  const period = requestedPeriod || `${currentDate.getUTCFullYear()}-${String(currentDate.getUTCMonth() + 1).padStart(2, "0")}`;
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
-    return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
+  let period;
+  try {
+    period = validateAnalyticsPeriod(req.query.period, currentDate);
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
   }
   const periods = recentPeriods(period);
   const queryStarted = performance.now();
@@ -109,37 +178,9 @@ router.get("/summary", async (req, res) => {
   ]);
 
   const queryTimeMs = Number((performance.now() - queryStarted).toFixed(2));
-  const invoicesByPeriod = new Map();
-  for (const group of invoiceGroups) {
-    const groupPeriod = group._id.period;
-    if (!invoicesByPeriod.has(groupPeriod)) invoicesByPeriod.set(groupPeriod, { invoiceCount: 0, totalPaise: 0, paidPaise: 0 });
-    const row = invoicesByPeriod.get(groupPeriod);
-    row.invoiceCount += group.count;
-    row.totalPaise += group.amountPaise;
-    if (group._id.status === "paid") row.paidPaise += group.amountPaise;
-  }
-  const usageByPeriod = new Map(usageGroups.map((group) => [group._id, group]));
-
-  const history = periods.map((itemPeriod) => {
-    const invoiceTotals = invoicesByPeriod.get(itemPeriod) || { invoiceCount: 0, totalPaise: 0, paidPaise: 0 };
-    const usage = usageByPeriod.get(itemPeriod) || { units: 0, billedPaise: 0 };
-    return {
-      period: itemPeriod,
-      invoiceCount: invoiceTotals.invoiceCount,
-      totalPaise: invoiceTotals.totalPaise,
-      paidPaise: invoiceTotals.paidPaise,
-      outstandingPaise: invoiceTotals.totalPaise - invoiceTotals.paidPaise,
-      usageUnits: usage.units,
-      usageBilledPaise: usage.billedPaise,
-    };
-  });
+  const history = buildAnalyticsHistory({ periods, invoiceGroups, usageGroups });
   const current = history.at(-1);
-  const resourceBreakdown = resourceGroups.map((group) => ({
-    planName: group._id.planName,
-    unitLabel: group._id.unitLabel,
-    units: group.units,
-    billedPaise: group.billedPaise,
-  }));
+  const resourceBreakdown = formatResourceBreakdown(resourceGroups);
   const tierLimits = computeTierUtilization(
     req.tenant?.planTier || "STARTER",
     current.usageUnits,

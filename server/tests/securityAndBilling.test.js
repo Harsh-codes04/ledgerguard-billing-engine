@@ -5,7 +5,13 @@ import mongoose from "mongoose";
 import { buildCanonicalRequestString, verifyRsaPayloadSignature } from "../src/middleware/payloadSignatureMiddleware.js";
 import { authorizeRoles, canManageBillingRole, VALID_ROLES } from "../src/middleware/rbacMiddleware.js";
 import { validateTeamMemberAction } from "../src/controllers/authController.js";
-import { computeTierUtilization } from "../src/routes/analytics.js";
+import {
+  buildAnalyticsHistory,
+  computeTierUtilization,
+  formatResourceBreakdown,
+  recentPeriods,
+  validateAnalyticsPeriod,
+} from "../src/routes/analytics.js";
 import { buildAuditFilter } from "../src/routes/audit.js";
 import { buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
@@ -621,4 +627,76 @@ test("authorizeRoles enforces role-based access control and validates role confi
     adminNextCalled = true;
   });
   assert.equal(adminNextCalled, true);
+});
+
+test("validateAnalyticsPeriod and recentPeriods handle defaults, invalid formats, and year boundaries", () => {
+  const ref = new Date("2026-02-15T12:00:00.000Z");
+  assert.equal(validateAnalyticsPeriod("", ref), "2026-02");
+  assert.equal(validateAnalyticsPeriod(" 2025-11 ", ref), "2025-11");
+  assert.throws(
+    () => validateAnalyticsPeriod("2026-13", ref),
+    (err) => err.statusCode === 400
+  );
+
+  assert.deepEqual(recentPeriods("2026-02", 6), [
+    "2025-09",
+    "2025-10",
+    "2025-11",
+    "2025-12",
+    "2026-01",
+    "2026-02",
+  ]);
+});
+
+test("buildAnalyticsHistory and formatResourceBreakdown normalize aggregation buckets across months", () => {
+  const periods = ["2026-10", "2026-11", "2026-12"];
+  const invoiceGroups = [
+    { _id: { period: "2026-10", status: "paid" }, count: 2, amountPaise: 45_000 },
+    { _id: { period: "2026-10", status: "sent" }, count: 1, amountPaise: 15_000 },
+    { _id: { period: "2026-12", status: "draft" }, count: 1, amountPaise: 20_000 },
+  ];
+  const usageGroups = [
+    { _id: "2026-10", units: 120, billedPaise: 60_000 },
+    { _id: "2026-12", units: 40, billedPaise: 20_000 },
+  ];
+
+  const history = buildAnalyticsHistory({ periods, invoiceGroups, usageGroups });
+  assert.deepEqual(history, [
+    {
+      period: "2026-10",
+      invoiceCount: 3,
+      totalPaise: 60_000,
+      paidPaise: 45_000,
+      outstandingPaise: 15_000,
+      usageUnits: 120,
+      usageBilledPaise: 60_000,
+    },
+    {
+      period: "2026-11",
+      invoiceCount: 0,
+      totalPaise: 0,
+      paidPaise: 0,
+      outstandingPaise: 0,
+      usageUnits: 0,
+      usageBilledPaise: 0,
+    },
+    {
+      period: "2026-12",
+      invoiceCount: 1,
+      totalPaise: 20_000,
+      paidPaise: 0,
+      outstandingPaise: 20_000,
+      usageUnits: 40,
+      usageBilledPaise: 20_000,
+    },
+  ]);
+
+  const breakdown = formatResourceBreakdown([
+    { _id: { planName: "API Calls", unitLabel: "1k calls" }, units: 80, billedPaise: 40_000 },
+    { _id: {}, units: 5, billedPaise: 2_500 },
+  ]);
+  assert.deepEqual(breakdown, [
+    { planName: "API Calls", unitLabel: "1k calls", units: 80, billedPaise: 40_000 },
+    { planName: "Unknown Plan", unitLabel: "unit", units: 5, billedPaise: 2_500 },
+  ]);
 });
