@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import mongoose from "mongoose";
 import { acquirePaymentLock, RedisUnavailableError } from "../config/redis.js";
 import { authMiddleware } from "../middleware/authMiddleware.js";
@@ -57,8 +57,43 @@ export function isInvoiceOverdue(invoice, now = new Date()) {
   return !Number.isNaN(dueTime) && dueTime < now.getTime();
 }
 
+function sanitizeEnvelopeForClient(envelope) {
+  if (!envelope?.ciphertextBase64 || !envelope?.ivBase64) {
+    return null;
+  }
+  return {
+    version: Number(envelope.version) || 1,
+    ciphertextBase64: envelope.ciphertextBase64,
+    ivBase64: envelope.ivBase64,
+    blindIndex: envelope.blindIndex || "",
+  };
+}
+
+/**
+ * Verify a SHA-256 amount commitment matching the client zkVault computeCommitment format.
+ */
+export function verifyAmountCommitment(amountInPaise, nonceHex, expectedCommitment) {
+  if (!Number.isSafeInteger(amountInPaise) || amountInPaise < 0) return false;
+  const cleanNonce = typeof nonceHex === "string" ? nonceHex.trim() : "";
+  const cleanExpected = typeof expectedCommitment === "string" ? expectedCommitment.trim() : "";
+  if (cleanNonce.length < 32 || cleanNonce.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(cleanNonce)) {
+    return false;
+  }
+  if (!/^[0-9a-f]{64}$/i.test(cleanExpected)) {
+    return false;
+  }
+
+  const digest = createHash("sha256")
+    .update(`${amountInPaise}:${cleanNonce.toLowerCase()}`)
+    .digest();
+  const expectedBuffer = Buffer.from(cleanExpected.toLowerCase(), "hex");
+  return digest.length === expectedBuffer.length && timingSafeEqual(digest, expectedBuffer);
+}
+
 export function buildInvoiceStatement({ invoice, customer = null, tenant = null, ledgerEntry = null, now = new Date() }) {
   const isOverdue = isInvoiceOverdue(invoice, now);
+  const invoiceEnvelope = sanitizeEnvelopeForClient(invoice.encryptedEnvelope);
+  const customerEnvelope = sanitizeEnvelopeForClient(customer?.encryptedEnvelope);
   return {
     invoiceId: String(invoice._id),
     statementNumber: `LG-${invoice.period.replace("-", "")}-${String(invoice._id).slice(-6).toUpperCase()}`,
@@ -73,12 +108,14 @@ export function buildInvoiceStatement({ invoice, customer = null, tenant = null,
     customer: {
       id: String(invoice.customerId),
       name: invoice.customerNameSnapshot,
-      email: customer?.encryptedEnvelope ? "" : (customer?.email || ""),
-      encrypted: Boolean(invoice.encryptedEnvelope?.ciphertextBase64 || customer?.encryptedEnvelope?.ciphertextBase64),
+      email: customer?.encryptedEnvelope?.ciphertextBase64 ? "" : (customer?.email || ""),
+      encrypted: Boolean(invoiceEnvelope || customer?.encryptedEnvelope?.ciphertextBase64),
+      encryptedEnvelope: customerEnvelope,
     },
     lineItems: invoice.lineItems || [],
     totalPaise: invoice.totalPaise,
-    amountCommitment: invoice.amountCommitment || "",
+    amountCommitment: invoice.amountCommitment ? String(invoice.amountCommitment).toLowerCase() : "",
+    encryptedEnvelope: invoiceEnvelope,
     paymentReceipt: ledgerEntry
       ? {
           ledgerEntryId: String(ledgerEntry._id),
@@ -132,7 +169,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
   const { customerId, period } = req.body;
   const parsedDueDate = parseDueDate(req.body.dueDate);
   const envelope = normalizeEncryptedEnvelope(req.body.encryptedEnvelope);
-  const amountCommitment = String(req.body.amountCommitment || "").trim();
+  const amountCommitment = String(req.body.amountCommitment || "").trim().toLowerCase();
   if (!mongoose.isValidObjectId(customerId)) {
     return res.status(400).json({ message: "Choose a valid customer." });
   }

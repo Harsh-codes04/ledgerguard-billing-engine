@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import mongoose from "mongoose";
 import { summarizeOverdueInvoices } from "../src/routes/analytics.js";
-import { buildInvoiceStatement, defaultDueDate, discardDraftInvoice, isInvoiceOverdue, parseDueDate } from "../src/routes/invoices.js";
+import {
+  buildInvoiceStatement,
+  defaultDueDate,
+  discardDraftInvoice,
+  isInvoiceOverdue,
+  parseDueDate,
+  verifyAmountCommitment,
+} from "../src/routes/invoices.js";
 import { buildUsageEventFilter, ingestUsageBatch, ingestUsageEvent } from "../src/routes/usage.js";
 
 function createInMemoryBillingModels() {
@@ -284,6 +292,68 @@ test("buildInvoiceStatement formats statement number, overdue state, ZK masking,
   assert.equal(paidStmt.isOverdue, false);
   assert.equal(paidStmt.customer.email, "billing@northstar.example");
   assert.equal(paidStmt.paymentReceipt.ledgerEntryId, String(ledgerId));
+});
+
+test("buildInvoiceStatement returns sanitized encrypted envelopes and verifyAmountCommitment detects tampering", () => {
+  const invoiceId = new mongoose.Types.ObjectId("675000000000000000fedcba");
+  const customerId = new mongoose.Types.ObjectId();
+  const nonceHex = "0123456789ABCDEF0123456789abcdef";
+  const commitment = createHash("sha256")
+    .update(`75000:${nonceHex.toLowerCase()}`)
+    .digest("hex");
+
+  const stmt = buildInvoiceStatement({
+    invoice: {
+      _id: invoiceId,
+      customerId,
+      customerNameSnapshot: "Encrypted Customer",
+      period: "2026-12",
+      status: "draft",
+      lineItems: [],
+      totalPaise: 75000,
+      amountCommitment: commitment.toUpperCase(),
+      encryptedEnvelope: {
+        version: 1,
+        ciphertextBase64: "invCipher==",
+        ivBase64: "invIv==",
+        blindIndex: "invBlind",
+      },
+    },
+    customer: {
+      _id: customerId,
+      name: "Encrypted Customer",
+      email: "hidden@example.com",
+      encryptedEnvelope: {
+        version: 1,
+        ciphertextBase64: "custCipher==",
+        ivBase64: "custIv==",
+        blindIndex: "custBlind",
+      },
+    },
+    tenant: { name: "Vault Workspace", planTier: "ENTERPRISE" },
+  });
+
+  assert.equal(stmt.amountCommitment, commitment);
+  assert.deepEqual(stmt.encryptedEnvelope, {
+    version: 1,
+    ciphertextBase64: "invCipher==",
+    ivBase64: "invIv==",
+    blindIndex: "invBlind",
+  });
+  assert.deepEqual(stmt.customer.encryptedEnvelope, {
+    version: 1,
+    ciphertextBase64: "custCipher==",
+    ivBase64: "custIv==",
+    blindIndex: "custBlind",
+  });
+  assert.equal(stmt.customer.email, "");
+
+  assert.equal(verifyAmountCommitment(75000, nonceHex, commitment.toUpperCase()), true);
+  assert.equal(verifyAmountCommitment(75001, nonceHex, commitment), false);
+  assert.equal(verifyAmountCommitment(75000, "f".repeat(32), commitment), false);
+  assert.equal(verifyAmountCommitment(75000, "short", commitment), false);
+  assert.equal(verifyAmountCommitment(-100, nonceHex, commitment), false);
+  assert.equal(verifyAmountCommitment(75000, nonceHex, "bad-hash"), false);
 });
 
 test("isInvoiceOverdue and summarizeOverdueInvoices classify sent past-due invoices only", () => {
