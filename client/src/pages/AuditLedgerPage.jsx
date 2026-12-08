@@ -16,7 +16,7 @@ import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { downloadCsvFile, downloadJsonFile } from "../format.js";
 
-const RESOURCE_FILTERS = ["all", "customers", "plans", "subscriptions", "usage", "invoices", "payments", "webhooks"];
+const RESOURCE_FILTERS = ["all", "customers", "plans", "subscriptions", "usage", "invoices", "payments", "webhooks", "team", "workspace"];
 
 function formatTimestamp(value) {
   return new Intl.DateTimeFormat(undefined, {
@@ -25,13 +25,26 @@ function formatTimestamp(value) {
   }).format(new Date(value));
 }
 
+function buildAuditQuery({ resourceFilter, payloadAuthFilter, beforeSequence } = {}) {
+  const params = new URLSearchParams();
+  params.set("limit", "50");
+  if (resourceFilter && resourceFilter !== "all") params.set("resource", resourceFilter);
+  if (payloadAuthFilter && payloadAuthFilter !== "all") params.set("payloadAuth", payloadAuthFilter);
+  if (beforeSequence) params.set("beforeSequence", String(beforeSequence));
+  return `?${params.toString()}`;
+}
+
 export default function AuditLedgerPage() {
   const { workspaceSocket, realtimeStatus } = useAuth();
   const [events, setEvents] = useState([]);
   const [resourceFilter, setResourceFilter] = useState("all");
+  const [payloadAuthFilter, setPayloadAuthFilter] = useState("all");
+  const [hasMore, setHasMore] = useState(false);
+  const [nextBeforeSequence, setNextBeforeSequence] = useState(null);
   const [search, setSearch] = useState("");
   const [verification, setVerification] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -39,10 +52,12 @@ export default function AuditLedgerPage() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    const query = resourceFilter !== "all" ? `?resource=${encodeURIComponent(resourceFilter)}` : "";
+    const query = buildAuditQuery({ resourceFilter, payloadAuthFilter });
     apiRequest(`/api/audit${query}`, { signal: controller.signal })
       .then((data) => {
         setEvents(data.events || []);
+        setHasMore(Boolean(data.hasMore));
+        setNextBeforeSequence(data.nextBeforeSequence ?? null);
         setError("");
       })
       .catch((requestError) => {
@@ -50,7 +65,32 @@ export default function AuditLedgerPage() {
       })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, [refreshKey, resourceFilter]);
+  }, [refreshKey, resourceFilter, payloadAuthFilter]);
+
+  async function loadOlderEvents() {
+    if (!hasMore || !nextBeforeSequence || loadingMore) return;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const query = buildAuditQuery({
+        resourceFilter,
+        payloadAuthFilter,
+        beforeSequence: nextBeforeSequence,
+      });
+      const data = await apiRequest(`/api/audit${query}`);
+      setEvents((current) => {
+        const seen = new Set(current.map((item) => item._id));
+        const appended = (data.events || []).filter((item) => !seen.has(item._id));
+        return [...current, ...appended];
+      });
+      setHasMore(Boolean(data.hasMore));
+      setNextBeforeSequence(data.nextBeforeSequence ?? null);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     if (!workspaceSocket) return undefined;
@@ -120,6 +160,7 @@ export default function AuditLedgerPage() {
       data: {
         exportedAt: new Date().toISOString(),
         resourceFilter,
+        payloadAuthFilter,
         chainVerification: verification,
         events: filteredEvents,
       },
@@ -252,6 +293,16 @@ export default function AuditLedgerPage() {
                 </option>
               ))}
             </select>
+            <select
+              aria-label="Filter by payload authentication"
+              value={payloadAuthFilter}
+              onChange={(e) => setPayloadAuthFilter(e.target.value)}
+              className="rounded-xl border border-ivory-300 bg-ivory-50 px-3 py-1.5 text-xs font-semibold text-ink-800 outline-none focus:border-jade-600"
+            >
+              <option value="all">All payload auth</option>
+              <option value="rsa">RSA Verified only</option>
+              <option value="jwt">JWT Session only</option>
+            </select>
             <div className="relative w-full sm:w-56">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
               <input
@@ -325,6 +376,21 @@ export default function AuditLedgerPage() {
                 ))}
               </tbody>
             </table>
+            {hasMore && (
+              <div className="flex items-center justify-between border-t border-ivory-200 bg-ivory-50/70 px-5 py-3 sm:px-6">
+                <span className="text-[11px] text-ink-500">
+                  Showing {events.length} event{events.length === 1 ? "" : "s"} (older history available)
+                </span>
+                <button
+                  type="button"
+                  onClick={loadOlderEvents}
+                  disabled={loadingMore}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-ivory-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-ink-800 shadow-sm transition hover:bg-ivory-100 disabled:opacity-60"
+                >
+                  {loadingMore ? "Loading…" : "Load Older Events"}
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="px-6 py-14 text-center">
@@ -332,11 +398,13 @@ export default function AuditLedgerPage() {
               <FileClock size={21} />
             </span>
             <h3 className="mt-4 font-display text-sm font-bold text-ink-900">
-              {search || resourceFilter !== "all" ? "No matching audit events" : "No audit events recorded yet"}
+              {search || resourceFilter !== "all" || payloadAuthFilter !== "all"
+                ? "No matching audit events"
+                : "No audit events recorded yet"}
             </h3>
             <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-ink-500">
-              {search || resourceFilter !== "all"
-                ? "Try clearing your search query or selecting All resources."
+              {search || resourceFilter !== "all" || payloadAuthFilter !== "all"
+                ? "Try clearing your search query or resetting the resource and payload authentication filters."
                 : "Create a customer, plan, usage event, or invoice to start building this workspace’s tamper-evident SHA-256 chain."}
             </p>
           </div>

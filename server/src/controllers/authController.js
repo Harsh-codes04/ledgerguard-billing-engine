@@ -7,6 +7,7 @@ import SigningKey from "../models/SigningKey.js";
 import Tenant from "../models/Tenant.js";
 import User from "../models/User.js";
 import { publishWorkspaceUpdate } from "../realtime/socketServer.js";
+import { recordAuditEvent } from "../services/auditService.js";
 
 const ROLE_NAMES = new Set(["OrgAdmin", "BillingManager", "Auditor"]);
 const PLAN_TIERS = new Set(["STARTER", "GROWTH", "ENTERPRISE"]);
@@ -211,6 +212,15 @@ export async function inviteUser(req, res) {
     passwordHash,
     role,
   });
+  await recordAuditEvent({
+    AuditEvent: req.models?.AuditEvent,
+    req,
+    action: "TEAM_MEMBER_INVITED",
+    resource: "team",
+    resourceId: user._id,
+    payload: { email: user.email, role: user.role },
+  });
+  publishWorkspaceUpdate(req.tenantId, { resource: "team", action: "invited" });
   return res.status(201).json({ user: publicUser(user) });
 }
 
@@ -261,6 +271,14 @@ export async function updateTeamMemberRole(req, res) {
     return res.status(404).json({ message: "Team member was not found." });
   }
 
+  await recordAuditEvent({
+    AuditEvent: req.models?.AuditEvent,
+    req,
+    action: "TEAM_MEMBER_ROLE_UPDATED",
+    resource: "team",
+    resourceId: member._id,
+    payload: { email: member.email, role: member.role },
+  });
   publishWorkspaceUpdate(req.tenantId, { resource: "team", action: "role-updated" });
   return res.json({ member });
 }
@@ -279,6 +297,14 @@ export async function removeTeamMember(req, res) {
     return res.status(404).json({ message: "Team member was not found." });
   }
 
+  await recordAuditEvent({
+    AuditEvent: req.models?.AuditEvent,
+    req,
+    action: "TEAM_MEMBER_REMOVED",
+    resource: "team",
+    resourceId: deleted._id,
+    payload: { email: deleted.email, role: deleted.role },
+  });
   publishWorkspaceUpdate(req.tenantId, { resource: "team", action: "member-removed" });
   return res.json({ removedMemberId: String(deleted._id) });
 }
@@ -337,6 +363,14 @@ export async function updateWorkspaceTier(req, res) {
     return res.status(404).json({ message: "Workspace was not found." });
   }
 
+  await recordAuditEvent({
+    AuditEvent: req.models?.AuditEvent,
+    req,
+    action: "WORKSPACE_TIER_UPDATED",
+    resource: "workspace",
+    resourceId: tenant._id,
+    payload: { planTier },
+  });
   publishWorkspaceUpdate(req.tenantId, { resource: "workspace", action: "tier-updated" });
   return res.json({ tenant: publicTenant(tenant) });
 }

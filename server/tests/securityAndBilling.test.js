@@ -12,7 +12,7 @@ import {
   recentPeriods,
   validateAnalyticsPeriod,
 } from "../src/routes/analytics.js";
-import { buildAuditFilter } from "../src/routes/audit.js";
+import { buildAuditFilter, parseAuditLimit } from "../src/routes/audit.js";
 import { buildCustomerFilter, buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
@@ -391,16 +391,55 @@ test("buildCustomerPayload validates plaintext updates and enforces server blind
   );
 });
 
-test("buildAuditFilter scopes by tenantId and validates allowed resource filters", () => {
+test("buildAuditFilter scopes by tenantId and validates resource, payloadAuth, and cursor parameters", () => {
   assert.deepEqual(buildAuditFilter({ tenantId: "t1", resource: "all" }), { tenantId: "t1" });
   assert.deepEqual(buildAuditFilter({ tenantId: "t1", resource: "invoices" }), {
     tenantId: "t1",
     resource: "invoices",
   });
+  assert.deepEqual(
+    buildAuditFilter({ tenantId: "t1", resource: "team", payloadAuth: "rsa", beforeSequence: "42" }),
+    {
+      tenantId: "t1",
+      resource: "team",
+      payloadSignatureVerified: true,
+      sequence: { $lt: 42 },
+    }
+  );
+  assert.deepEqual(
+    buildAuditFilter({ tenantId: "t1", resource: "workspace", payloadAuth: "jwt" }),
+    {
+      tenantId: "t1",
+      resource: "workspace",
+      payloadSignatureVerified: false,
+    }
+  );
   assert.throws(
     () => buildAuditFilter({ tenantId: "t1", resource: "users" }),
     (err) => err.statusCode === 400
   );
+  assert.throws(
+    () => buildAuditFilter({ tenantId: "t1", payloadAuth: "hmac" }),
+    (err) => err.statusCode === 400
+  );
+  assert.throws(
+    () => buildAuditFilter({ tenantId: "t1", beforeSequence: "0" }),
+    (err) => err.statusCode === 400
+  );
+  assert.throws(
+    () => buildAuditFilter({ tenantId: "t1", beforeSequence: "abc" }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("parseAuditLimit returns bounded page sizes and rejects invalid limits", () => {
+  assert.equal(parseAuditLimit(undefined), 50);
+  assert.equal(parseAuditLimit(""), 50);
+  assert.equal(parseAuditLimit("25"), 25);
+  assert.equal(parseAuditLimit("500"), 100);
+  assert.throws(() => parseAuditLimit("0"), (err) => err.statusCode === 400);
+  assert.throws(() => parseAuditLimit("-5"), (err) => err.statusCode === 400);
+  assert.throws(() => parseAuditLimit("12.5"), (err) => err.statusCode === 400);
 });
 
 test("joinLedgerEntriesWithInvoices joins invoice metadata and filters by period", () => {
@@ -719,4 +758,76 @@ test("buildCustomerFilter scopes by tenantId and validates/normalizes 64-char he
     () => buildCustomerFilter({ tenantId: "tenant-1", blindIndex: "abcd1234" }),
     (err) => err.statusCode === 400
   );
+});
+
+test("auditService chains governance events for team RBAC and workspace tier changes", async () => {
+  const storedEvents = [];
+  const AuditEvent = {
+    findOne({ tenantId }) {
+      return {
+        sort() {
+          return {
+            select() {
+              return {
+                lean() {
+                  const tenantRows = storedEvents
+                    .filter((e) => String(e.tenantId) === String(tenantId))
+                    .sort((a, b) => b.sequence - a.sequence);
+                  return Promise.resolve(tenantRows[0] || null);
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    async create(doc) {
+      storedEvents.push(doc);
+      return doc;
+    },
+  };
+
+  const baseReq = {
+    tenantId: "675000000000000000000009",
+    requestId: "req-gov-1",
+    payloadSignatureVerified: true,
+    user: { userId: "admin-1", email: "orgadmin@demo.test", role: "OrgAdmin" },
+  };
+
+  const invited = await recordAuditEvent({
+    AuditEvent,
+    req: baseReq,
+    action: "TEAM_MEMBER_INVITED",
+    resource: "team",
+    resourceId: "member-2",
+    payload: { email: "auditor@demo.test", role: "Auditor" },
+  });
+  const roleChanged = await recordAuditEvent({
+    AuditEvent,
+    req: { ...baseReq, payloadSignatureVerified: false },
+    action: "TEAM_MEMBER_ROLE_UPDATED",
+    resource: "team",
+    resourceId: "member-2",
+    payload: { email: "auditor@demo.test", role: "BillingManager" },
+  });
+  const tierChanged = await recordAuditEvent({
+    AuditEvent,
+    req: baseReq,
+    action: "WORKSPACE_TIER_UPDATED",
+    resource: "workspace",
+    resourceId: baseReq.tenantId,
+    payload: { planTier: "GROWTH" },
+  });
+
+  assert.equal(invited.sequence, 1);
+  assert.equal(invited.resource, "team");
+  assert.equal(invited.payloadSignatureVerified, true);
+  assert.equal(roleChanged.sequence, 2);
+  assert.equal(roleChanged.payloadSignatureVerified, false);
+  assert.equal(tierChanged.sequence, 3);
+  assert.equal(tierChanged.resource, "workspace");
+
+  const verified = verifyAuditChain(storedEvents);
+  assert.equal(verified.valid, true);
+  assert.equal(verified.totalChecked, 3);
 });
