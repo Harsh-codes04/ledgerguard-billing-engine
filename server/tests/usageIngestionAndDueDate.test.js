@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import mongoose from "mongoose";
-import { summarizeOverdueInvoices } from "../src/routes/analytics.js";
+import {
+  formatSourceBreakdown,
+  METERING_SOURCE_LABELS,
+  summarizeOverdueInvoices,
+} from "../src/routes/analytics.js";
 import {
   buildInvoiceStatement,
   defaultDueDate,
@@ -527,4 +531,68 @@ test("discardDraftInvoice removes draft invoices, unlocks period for usage, and 
   });
   assert.equal(unlockedUsage.replayed, false);
   assert.equal(unlockedUsage.usageRecord.quantity, 5);
+});
+
+test("formatSourceBreakdown normalizes Cloudify metering sources, share percentages, and sorting", () => {
+  assert.equal(METERING_SOURCE_LABELS["cloudify-api-gateway"], "Cloudify API Gateway");
+  assert.equal(METERING_SOURCE_LABELS["cloudify-storage"], "Cloudify Storage");
+  assert.equal(METERING_SOURCE_LABELS.manual, "Manual Metering");
+
+  assert.deepEqual(formatSourceBreakdown([]), []);
+
+  const breakdown = formatSourceBreakdown([
+    { _id: "manual", eventCount: 1, units: 10, billedPaise: 10_000 },
+    { _id: "cloudify-api-gateway", eventCount: 4, units: 120, billedPaise: 60_000 },
+    { _id: "cloudify-storage", eventCount: 2, units: 45, billedPaise: 30_000 },
+  ]);
+
+  assert.deepEqual(breakdown, [
+    {
+      source: "cloudify-api-gateway",
+      label: "Cloudify API Gateway",
+      eventCount: 4,
+      units: 120,
+      billedPaise: 60_000,
+      sharePct: 60,
+    },
+    {
+      source: "cloudify-storage",
+      label: "Cloudify Storage",
+      eventCount: 2,
+      units: 45,
+      billedPaise: 30_000,
+      sharePct: 30,
+    },
+    {
+      source: "manual",
+      label: "Manual Metering",
+      eventCount: 1,
+      units: 10,
+      billedPaise: 10_000,
+      sharePct: 10,
+    },
+  ]);
+
+  const zeroPriced = formatSourceBreakdown([
+    { _id: "cloudify-storage", eventCount: 1, units: 25, billedPaise: 0 },
+    { _id: "custom-webhook", eventCount: 3, units: 75, billedPaise: 0 },
+  ]);
+  assert.deepEqual(zeroPriced, [
+    {
+      source: "custom-webhook",
+      label: "custom-webhook",
+      eventCount: 3,
+      units: 75,
+      billedPaise: 0,
+      sharePct: 75,
+    },
+    {
+      source: "cloudify-storage",
+      label: "Cloudify Storage",
+      eventCount: 1,
+      units: 25,
+      billedPaise: 0,
+      sharePct: 25,
+    },
+  ]);
 });

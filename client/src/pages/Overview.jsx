@@ -28,6 +28,13 @@ import { downloadCsvFile, formatMoney } from "../format.js";
 
 const BillingHistoryChart = lazy(() => import("../components/BillingHistoryChart.jsx"));
 const ResourceBreakdownChart = lazy(() => import("../components/ResourceBreakdownChart.jsx"));
+const UsageSourceChart = lazy(() => import("../components/UsageSourceChart.jsx"));
+
+const SOURCE_COLORS = {
+  "cloudify-api-gateway": "#1c8c64",
+  "cloudify-storage": "#d7aa5a",
+  manual: "#31443c",
+};
 
 function MetricCard({ label, value, subtext, icon: Icon, badge, tint = "jade" }) {
   const tintStyles = {
@@ -116,6 +123,7 @@ export default function Overview() {
     overdue: { count: 0, totalPaise: 0 },
     currentMonthUsage: { units: 0, billedPaise: 0 },
     resourceBreakdown: [],
+    sourceBreakdown: [],
     tierLimits: null,
     tenantIsolation: null,
   });
@@ -322,6 +330,46 @@ export default function Overview() {
       ],
     };
   }, [analytics.resourceBreakdown]);
+
+  const sourceBreakdown = analytics.sourceBreakdown || [];
+  const sourceValueMode = useMemo(() => {
+    const totalBilled = sourceBreakdown.reduce((sum, row) => sum + (row.billedPaise || 0), 0);
+    return totalBilled > 0 ? "money" : "units";
+  }, [sourceBreakdown]);
+
+  const sourceChartData = useMemo(() => {
+    return {
+      labels: sourceBreakdown.map((row) => row.label),
+      datasets: [
+        {
+          label: "Metering Source",
+          data: sourceBreakdown.map((row) =>
+            sourceValueMode === "units" ? (row.units || 0) : (row.billedPaise || 0)
+          ),
+          backgroundColor: sourceBreakdown.map((row) => SOURCE_COLORS[row.source] || "#64756d"),
+          borderColor: "#ffffff",
+          borderWidth: 2,
+          hoverOffset: 4,
+        },
+      ],
+    };
+  }, [sourceBreakdown, sourceValueMode]);
+
+  function exportSourceBreakdownCsv() {
+    if (!sourceBreakdown.length) return;
+    downloadCsvFile({
+      filename: `ledgerguard-metering-sources-${dashboardPeriod}.csv`,
+      headings: ["Source", "Label", "Events", "Metered Units", "Billed Value (INR)", "Share (%)"],
+      rows: sourceBreakdown.map((row) => [
+        row.source,
+        row.label,
+        row.eventCount || 0,
+        row.units || 0,
+        ((row.billedPaise || 0) / 100).toFixed(2),
+        row.sharePct || 0,
+      ]),
+    });
+  }
 
   return (
     <div className="space-y-7 sm:space-y-8">
@@ -676,6 +724,78 @@ export default function Overview() {
             </div>
           </div>
         </article>
+      </section>
+
+      {/* Cloudify Metering Source Breakdown */}
+      <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card" aria-label="Cloudify metering source breakdown">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ivory-200 pb-4">
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+              Cloudify Event Ingestion Mix
+            </p>
+            <h2 className="mt-1 font-display text-lg font-bold text-ink-950">
+              Metering Source Breakdown ({analytics.period || dashboardPeriod})
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={exportSourceBreakdownCsv}
+              disabled={!sourceBreakdown.length}
+              className="inline-flex items-center gap-1 rounded-xl border border-ivory-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink-700 transition hover:bg-ivory-100 disabled:opacity-50"
+            >
+              <Download size={12} /> CSV
+            </button>
+            <Link
+              to="/invoices"
+              className="inline-flex items-center gap-1 text-xs font-bold text-jade-700 hover:text-jade-900 transition"
+            >
+              Event stream <ArrowRight size={13} />
+            </Link>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="grid h-40 place-items-center text-sm text-ink-500">Loading metering sources…</div>
+        ) : sourceBreakdown.length ? (
+          <div className="grid items-center gap-6 pt-5 md:grid-cols-[200px_minmax(0,1fr)]">
+            <div className="mx-auto h-44 w-44" aria-label="Doughnut chart of Cloudify metering sources for the selected period">
+              <Suspense fallback={<div className="grid h-full place-items-center text-xs text-ink-500">Loading chart…</div>}>
+                <UsageSourceChart data={sourceChartData} valueMode={sourceValueMode} />
+              </Suspense>
+            </div>
+            <div className="divide-y divide-ivory-200">
+              {sourceBreakdown.map((item) => (
+                <div key={item.source} className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full"
+                      style={{ backgroundColor: SOURCE_COLORS[item.source] || "#64756d" }}
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-ink-950">{item.label}</p>
+                      <p className="font-mono text-[11px] text-ink-500">
+                        {item.eventCount.toLocaleString()} event{item.eventCount === 1 ? "" : "s"} · {item.units.toLocaleString()} units
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="rounded-full border border-ivory-300 bg-ivory-100 px-2 py-0.5 font-mono text-[11px] font-bold text-ink-700">
+                      {item.sharePct}%
+                    </span>
+                    <span className="font-mono text-sm font-bold text-ink-950">
+                      {formatMoney(item.billedPaise)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="grid h-36 place-items-center text-center text-sm text-ink-500">
+            No Cloudify usage events ingested for {analytics.period || dashboardPeriod} yet.
+          </div>
+        )}
       </section>
 
       {/* Workspace Isolation & Cryptographic Posture Strip */}

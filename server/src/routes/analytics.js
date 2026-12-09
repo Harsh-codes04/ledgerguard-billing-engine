@@ -117,8 +117,49 @@ export function formatResourceBreakdown(resourceGroups = []) {
   }));
 }
 
+export const METERING_SOURCE_LABELS = {
+  "cloudify-api-gateway": "Cloudify API Gateway",
+  "cloudify-storage": "Cloudify Storage",
+  manual: "Manual Metering",
+};
+
+/**
+ * Normalize MongoDB UsageEvent aggregation buckets into Cloudify metering source breakdown rows.
+ */
+export function formatSourceBreakdown(sourceGroups = []) {
+  const normalized = (Array.isArray(sourceGroups) ? sourceGroups : []).map((group) => {
+    const source = String(group?._id || "unknown").trim() || "unknown";
+    return {
+      source,
+      label: METERING_SOURCE_LABELS[source] || source,
+      eventCount: Number(group?.eventCount) || 0,
+      units: Number(group?.units) || 0,
+      billedPaise: Number(group?.billedPaise) || 0,
+    };
+  });
+
+  const totalBilledPaise = normalized.reduce((sum, item) => sum + item.billedPaise, 0);
+  const totalUnits = normalized.reduce((sum, item) => sum + item.units, 0);
+
+  return normalized
+    .map((item) => {
+      const sharePct =
+        totalBilledPaise > 0
+          ? Math.round((item.billedPaise / totalBilledPaise) * 100)
+          : totalUnits > 0
+          ? Math.round((item.units / totalUnits) * 100)
+          : 0;
+      return { ...item, sharePct };
+    })
+    .sort((left, right) =>
+      right.billedPaise - left.billedPaise ||
+      right.units - left.units ||
+      left.source.localeCompare(right.source)
+    );
+}
+
 router.get("/summary", async (req, res) => {
-  const { Customer, Plan, UsageRecord, Invoice, LedgerEntry } = req.models;
+  const { Customer, Plan, UsageEvent, UsageRecord, Invoice, LedgerEntry } = req.models;
   const tenantId = req.authUser.tenantId;
   const currentDate = new Date();
   let period;
@@ -130,7 +171,16 @@ router.get("/summary", async (req, res) => {
   const periods = recentPeriods(period);
   const queryStarted = performance.now();
 
-  const [invoiceGroups, usageGroups, resourceGroups, overdueAgg, customerCount, activePlanCount, paymentCount] = await Promise.all([
+  const [
+    invoiceGroups,
+    usageGroups,
+    resourceGroups,
+    sourceGroups,
+    overdueAgg,
+    customerCount,
+    activePlanCount,
+    paymentCount,
+  ] = await Promise.all([
     Invoice.aggregate([
       { $match: { tenantId, period: { $in: periods } } },
       {
@@ -162,6 +212,17 @@ router.get("/summary", async (req, res) => {
       },
       { $sort: { billedPaise: -1 } },
     ]),
+    UsageEvent.aggregate([
+      { $match: { tenantId, period } },
+      {
+        $group: {
+          _id: "$source",
+          eventCount: { $sum: 1 },
+          units: { $sum: "$quantity" },
+          billedPaise: { $sum: { $multiply: ["$quantity", "$unitPricePaiseSnapshot"] } },
+        },
+      },
+    ]),
     Invoice.aggregate([
       { $match: { tenantId, status: "sent", dueDate: { $lt: currentDate } } },
       {
@@ -181,6 +242,7 @@ router.get("/summary", async (req, res) => {
   const history = buildAnalyticsHistory({ periods, invoiceGroups, usageGroups });
   const current = history.at(-1);
   const resourceBreakdown = formatResourceBreakdown(resourceGroups);
+  const sourceBreakdown = formatSourceBreakdown(sourceGroups);
   const tierLimits = computeTierUtilization(
     req.tenant?.planTier || "STARTER",
     current.usageUnits,
@@ -199,6 +261,7 @@ router.get("/summary", async (req, res) => {
     overdue,
     currentMonthUsage: { units: current.usageUnits, billedPaise: current.usageBilledPaise },
     resourceBreakdown,
+    sourceBreakdown,
     tierLimits,
     tenantIsolation: {
       mode: req.tenantDbMode || "same-cluster-isolated-database",
