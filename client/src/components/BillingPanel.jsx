@@ -14,6 +14,7 @@ import {
   FileCheck2,
   Lock,
   LockKeyhole,
+  Pencil,
   Play,
   Plus,
   Receipt,
@@ -155,6 +156,19 @@ export default function BillingPanel({
   const [expandedInvoiceId, setExpandedInvoiceId] = useState("");
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceStatus, setInvoiceStatus] = useState("all");
+  const [subscriptionStatusFilter, setSubscriptionStatusFilter] = useState("all");
+  const [subscriptionToEdit, setSubscriptionToEdit] = useState(null);
+  const [editSubQuantity, setEditSubQuantity] = useState("1");
+  const [editSubError, setEditSubError] = useState("");
+
+  useEffect(() => {
+    if (!subscriptionToEdit) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !busy) setSubscriptionToEdit(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [subscriptionToEdit, busy]);
 
   useEffect(() => {
     if (customers.length && !customers.some((customer) => customer._id === customerId)) {
@@ -547,6 +561,83 @@ export default function BillingPanel({
     } finally {
       setBusy(false);
     }
+  }
+
+  function openEditSubscriptionModal(subscription) {
+    setEditSubError("");
+    setSuccess("");
+    setSubscriptionToEdit(subscription);
+    setEditSubQuantity(String(subscription.includedQuantity || 1));
+  }
+
+  async function saveSubscriptionQuantity(event) {
+    event.preventDefault();
+    if (!subscriptionToEdit) return;
+    setEditSubError("");
+    setSuccess("");
+    const parsedQty = Number(editSubQuantity);
+    if (!Number.isSafeInteger(parsedQty) || parsedQty < 1 || parsedQty > 100_000_000) {
+      setEditSubError("Enter a whole monthly quantity greater than zero.");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const data = await apiRequest(`/api/subscriptions/${subscriptionToEdit._id}`, {
+        method: "PATCH",
+        body: { includedQuantity: parsedQty },
+      });
+      onSubscriptionsChanged?.(
+        subscriptions.map((item) => (item._id === subscriptionToEdit._id ? data.subscription : item))
+      );
+      const resolvedCustomer =
+        customerNameById.get(subscriptionToEdit.customerId) || subscriptionToEdit.customerNameSnapshot;
+      setSubscriptionToEdit(null);
+      setSuccess(
+        `Updated ${resolvedCustomer} · ${data.subscription.planNameSnapshot} to ${data.subscription.includedQuantity} ${data.subscription.unitLabelSnapshot}/mo.`
+      );
+    } catch (requestError) {
+      setEditSubError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const filteredSubscriptions = useMemo(() => {
+    if (subscriptionStatusFilter === "all") return subscriptions;
+    return subscriptions.filter((sub) => sub.status === subscriptionStatusFilter);
+  }, [subscriptions, subscriptionStatusFilter]);
+
+  function exportSubscriptionsCsv() {
+    const headings = [
+      "Subscription ID",
+      "Customer",
+      "Plan",
+      "Monthly Quantity",
+      "Unit",
+      "Unit Price (INR)",
+      "Monthly Estimate (INR)",
+      "Status",
+      "Start Period",
+      "Last Billed Period",
+    ];
+    const rows = filteredSubscriptions.map((sub) => [
+      sub._id,
+      customerNameById.get(sub.customerId) || sub.customerNameSnapshot,
+      sub.planNameSnapshot,
+      sub.includedQuantity,
+      sub.unitLabelSnapshot,
+      (Number(sub.unitPricePaiseSnapshot || 0) / 100).toFixed(2),
+      ((Number(sub.includedQuantity || 0) * Number(sub.unitPricePaiseSnapshot || 0)) / 100).toFixed(2),
+      sub.status,
+      sub.startPeriod || "",
+      sub.lastBilledPeriod || "",
+    ]);
+    downloadCsvFile({
+      filename: `ledgerguard-subscriptions-${subscriptionStatusFilter}-${new Date().toISOString().slice(0, 10)}.csv`,
+      headings,
+      rows,
+    });
   }
 
   async function runRecurringCycle() {
@@ -1236,19 +1327,50 @@ export default function BillingPanel({
             </p>
             <h2 className="mt-0.5 font-display text-base font-bold text-ink-950">
               Customer Plan Subscriptions
+              <span className="ml-2 text-xs font-normal text-ink-500">
+                ({filteredSubscriptions.length}{subscriptionStatusFilter !== "all" ? ` of ${subscriptions.length}` : ""})
+              </span>
             </h2>
           </div>
-          {canManage && (
-          <button
-            type="button"
-            onClick={runRecurringCycle}
-            disabled={busy || !subscriptions.some((s) => s.status === "active")}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-jade-300 bg-jade-50 hover:bg-jade-100 px-3.5 py-2 text-xs font-bold text-jade-900 transition disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Play size={13} />
-            Run Monthly Cycle ({period})
-          </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-xl border border-ivory-300 bg-ivory-50 p-1 text-xs">
+              {["all", "active", "paused", "cancelled"].map((statusOption) => (
+                <button
+                  key={statusOption}
+                  type="button"
+                  aria-pressed={subscriptionStatusFilter === statusOption}
+                  onClick={() => setSubscriptionStatusFilter(statusOption)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold capitalize transition ${
+                    subscriptionStatusFilter === statusOption
+                      ? "bg-white text-ink-950 shadow-sm"
+                      : "text-ink-500 hover:text-ink-800"
+                  }`}
+                >
+                  {statusOption}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={exportSubscriptionsCsv}
+              disabled={!filteredSubscriptions.length}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-ivory-300 bg-white px-3 py-2 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download size={13} aria-hidden="true" />
+              <span>Export CSV</span>
+            </button>
+            {canManage && (
+              <button
+                type="button"
+                onClick={runRecurringCycle}
+                disabled={busy || !subscriptions.some((s) => s.status === "active")}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-jade-300 bg-jade-50 hover:bg-jade-100 px-3.5 py-2 text-xs font-bold text-jade-900 transition disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Play size={13} />
+                Run Monthly Cycle ({period})
+              </button>
+            )}
+          </div>
         </div>
 
         {canManage && (
@@ -1295,10 +1417,11 @@ export default function BillingPanel({
         </form>
         )}
 
-        {subscriptions.length > 0 ? (
+        {filteredSubscriptions.length > 0 ? (
           <div className="divide-y divide-ivory-200">
-            {subscriptions.map((sub) => {
-              const resolvedSubCustomer = resolvedCustomers.find((c) => c._id === sub.customerId)?.displayName || sub.customerNameSnapshot;
+            {filteredSubscriptions.map((sub) => {
+              const resolvedSubCustomer = customerNameById.get(sub.customerId) || sub.customerNameSnapshot;
+              const monthlyEstimatePaise = Number(sub.includedQuantity || 0) * Number(sub.unitPricePaiseSnapshot || 0);
               return (
                 <div key={sub._id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
                   <div>
@@ -1306,11 +1429,11 @@ export default function BillingPanel({
                       {resolvedSubCustomer} <span className="font-normal text-ink-500">· {sub.planNameSnapshot}</span>
                     </p>
                     <p className="text-[11px] text-ink-500 font-mono">
-                      {sub.includedQuantity} {sub.unitLabelSnapshot}/mo · Start {sub.startPeriod}
+                      {sub.includedQuantity} {sub.unitLabelSnapshot}/mo ({formatMoney(monthlyEstimatePaise)}/mo) · Start {sub.startPeriod}
                       {sub.lastBilledPeriod ? ` · Last billed ${sub.lastBilledPeriod}` : ""}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
                       sub.status === "active"
                         ? "border-jade-300 bg-jade-50 text-jade-800"
@@ -1320,11 +1443,24 @@ export default function BillingPanel({
                     }`}>
                       {sub.status}
                     </span>
+                    {canManage && sub.status !== "cancelled" && (
+                      <button
+                        type="button"
+                        onClick={() => openEditSubscriptionModal(sub)}
+                        disabled={busy}
+                        aria-label={`Edit monthly quantity for ${resolvedSubCustomer} ${sub.planNameSnapshot}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-ivory-300 bg-white px-2 py-1 text-[11px] font-semibold text-ink-700 hover:bg-ivory-200 disabled:opacity-50"
+                      >
+                        <Pencil size={11} aria-hidden="true" />
+                        Edit Qty
+                      </button>
+                    )}
                     {canManage && sub.status === "active" && (
                       <button
                         type="button"
                         onClick={() => updateSubscriptionStatus(sub, "paused")}
-                        className="rounded-lg border border-ivory-300 px-2 py-1 text-[11px] font-semibold text-ink-700 hover:bg-ivory-200"
+                        disabled={busy}
+                        className="rounded-lg border border-ivory-300 px-2 py-1 text-[11px] font-semibold text-ink-700 hover:bg-ivory-200 disabled:opacity-50"
                       >
                         Pause
                       </button>
@@ -1333,7 +1469,8 @@ export default function BillingPanel({
                       <button
                         type="button"
                         onClick={() => updateSubscriptionStatus(sub, "active")}
-                        className="rounded-lg border border-jade-300 bg-jade-50 px-2 py-1 text-[11px] font-semibold text-jade-800 hover:bg-jade-100"
+                        disabled={busy}
+                        className="rounded-lg border border-jade-300 bg-jade-50 px-2 py-1 text-[11px] font-semibold text-jade-800 hover:bg-jade-100 disabled:opacity-50"
                       >
                         Resume
                       </button>
@@ -1342,7 +1479,8 @@ export default function BillingPanel({
                       <button
                         type="button"
                         onClick={() => updateSubscriptionStatus(sub, "cancelled")}
-                        className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                        disabled={busy}
+                        className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                       >
                         Cancel
                       </button>
@@ -1354,7 +1492,9 @@ export default function BillingPanel({
           </div>
         ) : (
           <p className="text-xs text-ink-500">
-            No recurring subscriptions yet. Attach a plan to a customer above to automate monthly usage billing.
+            {subscriptions.length > 0
+              ? `No ${subscriptionStatusFilter} subscriptions in this workspace.`
+              : "No recurring subscriptions yet. Attach a plan to a customer above to automate monthly usage billing."}
           </p>
         )}
       </section>
@@ -1758,6 +1898,103 @@ export default function BillingPanel({
           invoice={statementInvoice}
           onClose={() => setStatementInvoice(null)}
         />
+      )}
+
+      {subscriptionToEdit && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-subscription-title"
+        >
+          <button
+            type="button"
+            onClick={() => !busy && setSubscriptionToEdit(null)}
+            aria-label="Close edit subscription dialog"
+            className="fixed inset-0 bg-forest-950/60 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={saveSubscriptionQuantity}
+            className="relative w-full max-w-md rounded-2xl border border-ivory-300 bg-white p-6 shadow-modal space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-jade-700 font-display">
+                  Recurring Schedule
+                </p>
+                <h3 id="edit-subscription-title" className="mt-0.5 font-display text-base font-bold text-ink-950">
+                  Update Monthly Subscription Quantity
+                </h3>
+                <p className="mt-1 text-xs text-ink-500">
+                  {customerNameById.get(subscriptionToEdit.customerId) || subscriptionToEdit.customerNameSnapshot} ·{" "}
+                  {subscriptionToEdit.planNameSnapshot}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !busy && setSubscriptionToEdit(null)}
+                aria-label="Close"
+                className="rounded-lg p-1.5 text-ink-400 hover:bg-ivory-200 hover:text-ink-700"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {editSubError && (
+              <div className="flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800" role="alert">
+                <AlertCircle size={14} className="shrink-0" />
+                <span>{editSubError}</span>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="editSubscriptionQuantity"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+              >
+                Included Monthly Quantity ({subscriptionToEdit.unitLabelSnapshot}) <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="editSubscriptionQuantity"
+                type="number"
+                min="1"
+                max="100000000"
+                step="1"
+                value={editSubQuantity}
+                onChange={(event) => setEditSubQuantity(event.target.value)}
+                required
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm font-mono text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+              />
+              {Number.isSafeInteger(Number(editSubQuantity)) && Number(editSubQuantity) > 0 && (
+                <p className="mt-1.5 text-[11px] text-ink-500">
+                  Estimated monthly commitment:{" "}
+                  <span className="font-mono font-semibold text-jade-800">
+                    {formatMoney(Number(editSubQuantity) * Number(subscriptionToEdit.unitPricePaiseSnapshot || 0))}
+                  </span>{" "}
+                  ({formatMoney(subscriptionToEdit.unitPricePaiseSnapshot)} / {subscriptionToEdit.unitLabelSnapshot})
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setSubscriptionToEdit(null)}
+                disabled={busy}
+                className="rounded-xl border border-ivory-300 px-3.5 py-2 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-xl bg-forest-900 hover:bg-forest-850 px-4 py-2 text-xs font-bold text-ivory-100 transition disabled:opacity-60"
+              >
+                {busy ? "Saving…" : "Save Quantity"}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {draftToDiscard && (

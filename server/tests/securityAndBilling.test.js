@@ -17,7 +17,11 @@ import { buildCustomerFilter, buildCustomerPayload, normalizeEncryptedEnvelope }
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
 import { togglePlanActive, updatePlanDetails, validatePlanInput } from "../src/routes/plans.js";
-import { runRecurringSubscriptionCycle, updateSubscriptionQuantity } from "../src/routes/subscriptions.js";
+import {
+  buildSubscriptionFilter,
+  runRecurringSubscriptionCycle,
+  updateSubscriptionQuantity,
+} from "../src/routes/subscriptions.js";
 import {
   buildSimulatedWebhookDelivery,
   generateWebhookSigningSecret,
@@ -1106,4 +1110,61 @@ test("rotateWebhookSecret replaces tenant-scoped HMAC secret, invalidates old si
     }),
     (err) => err.statusCode === 404
   );
+});
+
+test("buildSubscriptionFilter scopes by tenantId and validates status filter values", () => {
+  assert.deepEqual(buildSubscriptionFilter({ tenantId: "t1" }), { tenantId: "t1" });
+  assert.deepEqual(buildSubscriptionFilter({ tenantId: "t1", status: "all" }), { tenantId: "t1" });
+  assert.deepEqual(buildSubscriptionFilter({ tenantId: "t1", status: " ACTIVE " }), {
+    tenantId: "t1",
+    status: "active",
+  });
+  assert.deepEqual(buildSubscriptionFilter({ tenantId: "t1", status: "paused" }), {
+    tenantId: "t1",
+    status: "paused",
+  });
+  assert.deepEqual(buildSubscriptionFilter({ tenantId: "t1", status: "cancelled" }), {
+    tenantId: "t1",
+    status: "cancelled",
+  });
+
+  assert.throws(
+    () => buildSubscriptionFilter({ tenantId: "t1", status: "archived" }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("runRecurringSubscriptionCycle rejects invalid periods and respects startPeriod and active status", async () => {
+  await assert.rejects(
+    () => runRecurringSubscriptionCycle({ models: {}, tenantId: "t1", period: "2026-13" }),
+    (err) => err.statusCode === 400
+  );
+
+  let capturedQuery = null;
+  const models = {
+    Subscription: {
+      find(query) {
+        capturedQuery = query;
+        return {
+          sort() {
+            return Promise.resolve([]);
+          },
+        };
+      },
+    },
+  };
+
+  const summary = await runRecurringSubscriptionCycle({
+    models,
+    tenantId: "tenant-abc",
+    period: "2026-12",
+  });
+  assert.deepEqual(capturedQuery, {
+    tenantId: "tenant-abc",
+    status: "active",
+    startPeriod: { $lte: "2026-12" },
+  });
+  assert.equal(summary.totalEvaluated, 0);
+  assert.equal(summary.billedCount, 0);
+  assert.equal(summary.skippedCount, 0);
 });

@@ -16,6 +16,23 @@ router.use(tenantDbMiddleware);
 const VALID_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const VALID_STATUSES = new Set(["active", "paused", "cancelled"]);
 
+/**
+ * Build a tenant-scoped MongoDB filter for subscriptions with optional status validation.
+ */
+export function buildSubscriptionFilter({ tenantId, status } = {}) {
+  const filter = { tenantId };
+  const cleanStatus = status === undefined || status === null ? "" : String(status).trim().toLowerCase();
+  if (cleanStatus && cleanStatus !== "all") {
+    if (!VALID_STATUSES.has(cleanStatus)) {
+      const error = new Error("Choose active, paused, cancelled, or all for subscription status.");
+      error.statusCode = 400;
+      throw error;
+    }
+    filter.status = cleanStatus;
+  }
+  return filter;
+}
+
 function currentPeriod() {
   const now = new Date();
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -122,7 +139,16 @@ export async function updateSubscriptionQuantity({ Subscription, tenantId, subsc
 
 router.get("/", async (req, res) => {
   const { Subscription } = req.models;
-  const subscriptions = await Subscription.find({ tenantId: req.user.tenantId })
+  let filter;
+  try {
+    filter = buildSubscriptionFilter({
+      tenantId: req.user.tenantId,
+      status: req.query.status,
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
+  }
+  const subscriptions = await Subscription.find(filter)
     .sort({ createdAt: -1 });
   return res.json({ subscriptions });
 });
