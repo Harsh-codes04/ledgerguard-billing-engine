@@ -16,7 +16,7 @@ import { buildAuditFilter, parseAuditLimit } from "../src/routes/audit.js";
 import { buildCustomerFilter, buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
-import { togglePlanActive } from "../src/routes/plans.js";
+import { togglePlanActive, updatePlanDetails, validatePlanInput } from "../src/routes/plans.js";
 import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
 import {
   buildSimulatedWebhookDelivery,
@@ -830,4 +830,107 @@ test("auditService chains governance events for team RBAC and workspace tier cha
   const verified = verifyAuditChain(storedEvents);
   assert.equal(verified.valid, true);
   assert.equal(verified.totalChecked, 3);
+});
+
+test("validatePlanInput normalizes billing plan inputs and rejects invalid names, units, or paise", () => {
+  assert.deepEqual(validatePlanInput({ name: "  API Gateway  ", unitLabel: " 1k calls ", unitPricePaise: 2500 }), {
+    name: "API Gateway",
+    unitLabel: "1k calls",
+    unitPricePaise: 2500,
+  });
+
+  assert.deepEqual(validatePlanInput({ name: "Zero-Cost Tier", unitPricePaise: 0 }), {
+    name: "Zero-Cost Tier",
+    unitLabel: "unit",
+    unitPricePaise: 0,
+  });
+
+  assert.throws(() => validatePlanInput({ name: "   ", unitPricePaise: 100 }), (err) => err.statusCode === 400);
+  assert.throws(() => validatePlanInput({ name: "x".repeat(101), unitPricePaise: 100 }), (err) => err.statusCode === 400);
+  assert.throws(() => validatePlanInput({ name: "Storage", unitLabel: "u".repeat(31), unitPricePaise: 100 }), (err) => err.statusCode === 400);
+  assert.throws(() => validatePlanInput({ name: "Storage", unitPricePaise: -1 }), (err) => err.statusCode === 400);
+  assert.throws(() => validatePlanInput({ name: "Storage", unitPricePaise: 12.5 }), (err) => err.statusCode === 400);
+});
+
+test("updatePlanDetails updates tenant-scoped plans, returns previous snapshot, and enforces tenant isolation and uniqueness", async () => {
+  const tenantId = new mongoose.Types.ObjectId();
+  const planId = new mongoose.Types.ObjectId();
+  const storedPlans = [
+    { _id: planId, tenantId, name: "Storage GB", unitLabel: "GB", unitPricePaise: 1800, active: true },
+    { _id: new mongoose.Types.ObjectId(), tenantId, name: "API Gateway", unitLabel: "1k calls", unitPricePaise: 12000, active: true },
+  ];
+
+  const Plan = {
+    findOne(filter) {
+      return {
+        async select() {
+          const match = storedPlans.find(
+            (p) => String(p._id) === String(filter._id) && String(p.tenantId) === String(filter.tenantId)
+          );
+          return match ? { ...match } : null;
+        },
+      };
+    },
+    findOneAndUpdate(filter, update) {
+      return {
+        async select() {
+          const target = storedPlans.find(
+            (p) => String(p._id) === String(filter._id) && String(p.tenantId) === String(filter.tenantId)
+          );
+          if (!target) return null;
+          const duplicate = storedPlans.find(
+            (p) => String(p._id) !== String(target._id) && String(p.tenantId) === String(target.tenantId) && p.name === update.$set.name
+          );
+          if (duplicate) {
+            const err = new Error("Duplicate plan name");
+            err.code = 11000;
+            throw err;
+          }
+          Object.assign(target, update.$set);
+          return { ...target };
+        },
+      };
+    },
+  };
+
+  const updated = await updatePlanDetails({
+    Plan,
+    tenantId: String(tenantId),
+    planId: String(planId),
+    body: { name: "Cloudify Object Storage", unitLabel: "GB-month", unitPricePaise: 2400 },
+  });
+  assert.deepEqual(updated.previous, { name: "Storage GB", unitLabel: "GB", unitPricePaise: 1800 });
+  assert.equal(updated.plan.name, "Cloudify Object Storage");
+  assert.equal(updated.plan.unitLabel, "GB-month");
+  assert.equal(updated.plan.unitPricePaise, 2400);
+
+  await assert.rejects(
+    () => updatePlanDetails({
+      Plan,
+      tenantId: String(new mongoose.Types.ObjectId()),
+      planId: String(planId),
+      body: { name: "Cross Tenant", unitLabel: "GB", unitPricePaise: 500 },
+    }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => updatePlanDetails({
+      Plan,
+      tenantId: String(tenantId),
+      planId: "bad-id",
+      body: { name: "Bad ID", unitLabel: "GB", unitPricePaise: 500 },
+    }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => updatePlanDetails({
+      Plan,
+      tenantId: String(tenantId),
+      planId: String(planId),
+      body: { name: "API Gateway", unitLabel: "GB-month", unitPricePaise: 2400 },
+    }),
+    (err) => err.statusCode === 409
+  );
 });
