@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import mongoose from "mongoose";
 import { buildCanonicalRequestString, verifyRsaPayloadSignature } from "../src/middleware/payloadSignatureMiddleware.js";
@@ -20,6 +20,8 @@ import { togglePlanActive, updatePlanDetails, validatePlanInput } from "../src/r
 import { runRecurringSubscriptionCycle, updateSubscriptionQuantity } from "../src/routes/subscriptions.js";
 import {
   buildSimulatedWebhookDelivery,
+  generateWebhookSigningSecret,
+  rotateWebhookSecret,
   toggleWebhookActive,
   validateWebhookEndpointInput,
   verifyWebhookSignatureHeader,
@@ -992,6 +994,115 @@ test("updateSubscriptionQuantity updates active/paused subscriptions and blocks 
       tenantId: String(new mongoose.Types.ObjectId()),
       subscriptionId: String(activeId),
       includedQuantity: 20,
+    }),
+    (err) => err.statusCode === 404
+  );
+});
+
+test("rotateWebhookSecret replaces tenant-scoped HMAC secret, invalidates old signatures, and enforces isolation", async () => {
+  const tenantId = new mongoose.Types.ObjectId();
+  const webhookId = new mongoose.Types.ObjectId();
+  const initial = generateWebhookSigningSecret();
+  assert.match(initial.rawSecret, /^whsec_[0-9a-f]{32}$/);
+  assert.equal(initial.signingSecretHash, createHash("sha256").update(initial.rawSecret).digest("hex"));
+
+  const stored = {
+    _id: webhookId,
+    tenantId,
+    name: "Cloudify ERP Hook",
+    targetUrl: "https://example.com/webhooks/erp",
+    events: ["invoice.created", "payment.recorded"],
+    signingSecretHash: initial.signingSecretHash,
+    signingSecretPreview: initial.signingSecretPreview,
+    active: true,
+  };
+
+  const now = 1_796_200_000_000;
+  const deliveryBeforeRotation = buildSimulatedWebhookDelivery({
+    endpoint: stored,
+    tenantId: String(tenantId),
+    eventType: "invoice.created",
+    now,
+    deliveryId: "del_sim_before",
+  });
+
+  const WebhookEndpoint = {
+    findOneAndUpdate(filter, update) {
+      return {
+        async select() {
+          if (String(filter._id) !== String(stored._id) || String(filter.tenantId) !== String(stored.tenantId)) {
+            return null;
+          }
+          stored.signingSecretHash = update.$set.signingSecretHash;
+          stored.signingSecretPreview = update.$set.signingSecretPreview;
+          return {
+            _id: stored._id,
+            name: stored.name,
+            targetUrl: stored.targetUrl,
+            events: stored.events,
+            signingSecretPreview: stored.signingSecretPreview,
+            active: stored.active,
+          };
+        },
+      };
+    },
+  };
+
+  const rotated = await rotateWebhookSecret({
+    WebhookEndpoint,
+    tenantId: String(tenantId),
+    webhookId: String(webhookId),
+  });
+
+  assert.match(rotated.signingSecret, /^whsec_[0-9a-f]{32}$/);
+  assert.notEqual(rotated.signingSecret, initial.rawSecret);
+  assert.equal(rotated.endpoint.signingSecretHash, undefined);
+  assert.equal(
+    stored.signingSecretHash,
+    createHash("sha256").update(rotated.signingSecret).digest("hex")
+  );
+  assert.equal(
+    rotated.endpoint.signingSecretPreview,
+    `${rotated.signingSecret.slice(0, 10)}…${rotated.signingSecret.slice(-4)}`
+  );
+
+  const oldSigCheck = verifyWebhookSignatureHeader({
+    payload: deliveryBeforeRotation.payload,
+    signatureHeader: deliveryBeforeRotation.signatureHeader,
+    signingSecretHash: stored.signingSecretHash,
+    now,
+  });
+  assert.equal(oldSigCheck.ok, false);
+
+  const deliveryAfterRotation = buildSimulatedWebhookDelivery({
+    endpoint: stored,
+    tenantId: String(tenantId),
+    eventType: "payment.recorded",
+    now,
+    deliveryId: "del_sim_after",
+  });
+  const newSigCheck = verifyWebhookSignatureHeader({
+    payload: deliveryAfterRotation.payload,
+    signatureHeader: deliveryAfterRotation.signatureHeader,
+    signingSecretHash: stored.signingSecretHash,
+    now,
+  });
+  assert.equal(newSigCheck.ok, true);
+
+  await assert.rejects(
+    () => rotateWebhookSecret({
+      WebhookEndpoint,
+      tenantId: String(new mongoose.Types.ObjectId()),
+      webhookId: String(webhookId),
+    }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => rotateWebhookSecret({
+      WebhookEndpoint,
+      tenantId: String(tenantId),
+      webhookId: "invalid-id",
     }),
     (err) => err.statusCode === 404
   );

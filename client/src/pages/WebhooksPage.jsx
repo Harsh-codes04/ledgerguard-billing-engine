@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   Copy,
+  KeyRound,
   Pause,
   Play,
   Plus,
@@ -32,7 +33,8 @@ export default function WebhooksPage() {
   const [targetUrl, setTargetUrl] = useState("");
   const [selectedEvents, setSelectedEvents] = useState(["invoice.created", "payment.recorded", "usage.ingested"]);
   const [testEventById, setTestEventById] = useState({});
-  const [createdSecret, setCreatedSecret] = useState("");
+  const [secretReveal, setSecretReveal] = useState(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
   const [lastDelivery, setLastDelivery] = useState(null);
   const [verificationResult, setVerificationResult] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -75,7 +77,8 @@ export default function WebhooksPage() {
     event.preventDefault();
     setError("");
     setSuccess("");
-    setCreatedSecret("");
+    setSecretReveal(null);
+    setCopiedSecret(false);
     setBusy(true);
     try {
       const data = await apiRequest("/api/webhooks", {
@@ -83,7 +86,9 @@ export default function WebhooksPage() {
         body: { name: name.trim(), targetUrl: targetUrl.trim(), events: selectedEvents },
       });
       setEndpoints((current) => [data.endpoint, ...current]);
-      setCreatedSecret(data.signingSecret || "");
+      if (data.signingSecret) {
+        setSecretReveal({ secret: data.signingSecret, endpointName: data.endpoint.name, rotated: false });
+      }
       setName("");
       setTargetUrl("");
       setSuccess(`Webhook endpoint “${data.endpoint.name}” registered.`);
@@ -91,6 +96,39 @@ export default function WebhooksPage() {
       setError(requestError.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function rotateSecret(endpoint) {
+    setError("");
+    setSuccess("");
+    setCopiedSecret(false);
+    setBusy(true);
+    try {
+      const data = await apiRequest(`/api/webhooks/${endpoint._id}/rotate-secret`, {
+        method: "POST",
+        body: {},
+      });
+      setEndpoints((current) => current.map((item) => (item._id === endpoint._id ? data.endpoint : item)));
+      setSecretReveal({ secret: data.signingSecret, endpointName: data.endpoint.name, rotated: true });
+      if (lastDelivery?.endpoint?._id === endpoint._id) {
+        setVerificationResult(null);
+      }
+      setSuccess(`Rotated signing secret for “${data.endpoint.name}”. Previous secret is now invalid.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyRevealedSecret() {
+    if (!secretReveal?.secret || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(secretReveal.secret);
+      setCopiedSecret(true);
+    } catch {
+      setCopiedSecret(false);
     }
   }
 
@@ -218,17 +256,22 @@ export default function WebhooksPage() {
         </div>
       )}
 
-      {createdSecret && (
-        <div className="rounded-2xl border border-jade-300 bg-jade-50 p-4 text-xs text-jade-950">
-          <p className="font-bold">One-Time Webhook Signing Secret (save this now):</p>
+      {secretReveal?.secret && (
+        <div className="rounded-2xl border border-jade-300 bg-jade-50 p-4 text-xs text-jade-950" role="status">
+          <p className="font-bold">
+            {secretReveal.rotated
+              ? `Rotated Webhook Signing Secret for “${secretReveal.endpointName}” (save this now):`
+              : `One-Time Webhook Signing Secret for “${secretReveal.endpointName}” (save this now):`}
+          </p>
           <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-jade-200 bg-white px-3 py-2 font-mono">
-            <span className="truncate">{createdSecret}</span>
+            <span className="truncate">{secretReveal.secret}</span>
             <button
               type="button"
-              onClick={() => navigator.clipboard?.writeText(createdSecret)}
-              className="inline-flex items-center gap-1 text-[11px] font-bold text-jade-800 hover:underline"
+              onClick={copyRevealedSecret}
+              className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-jade-800 hover:underline"
             >
-              <Copy size={12} /> Copy
+              {copiedSecret ? <Check size={12} /> : <Copy size={12} />}
+              {copiedSecret ? "Copied" : "Copy"}
             </button>
           </div>
         </div>
@@ -355,6 +398,17 @@ export default function WebhooksPage() {
                           >
                             {isActive ? <Pause size={12} /> : <Play size={12} />}
                             <span>{isActive ? "Pause" : "Resume"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => rotateSecret(ep)}
+                            disabled={busy}
+                            title="Rotate HMAC signing secret (invalidates previous secret)"
+                            aria-label={`Rotate signing secret for ${ep.name}`}
+                            className="inline-flex items-center gap-1 rounded-xl border border-champagne-300 bg-champagne-50 px-2.5 py-1.5 text-xs font-semibold text-champagne-900 hover:bg-champagne-100 transition disabled:opacity-50"
+                          >
+                            <KeyRound size={12} />
+                            <span>Rotate Secret</span>
                           </button>
                           <button
                             type="button"

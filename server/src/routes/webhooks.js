@@ -62,6 +62,38 @@ export function validateWebhookEndpointInput({ name, targetUrl, events } = {}) {
   return { name: cleanName, targetUrl: cleanUrl, events: selectedEvents };
 }
 
+/**
+ * Generate a fresh webhook signing secret along with its SHA-256 hash and masked preview.
+ */
+export function generateWebhookSigningSecret() {
+  const rawSecret = `whsec_${randomBytes(16).toString("hex")}`;
+  const signingSecretHash = createHash("sha256").update(rawSecret).digest("hex");
+  const signingSecretPreview = `${rawSecret.slice(0, 10)}…${rawSecret.slice(-4)}`;
+  return { rawSecret, signingSecretHash, signingSecretPreview };
+}
+
+/**
+ * Rotate a tenant-scoped webhook endpoint's signing secret, invalidating prior secret hashes.
+ */
+export async function rotateWebhookSecret({ WebhookEndpoint, tenantId, webhookId }) {
+  if (!mongoose.isValidObjectId(webhookId)) {
+    throw createHttpError("Webhook endpoint was not found in this workspace.", 404);
+  }
+
+  const { rawSecret, signingSecretHash, signingSecretPreview } = generateWebhookSigningSecret();
+  const endpoint = await WebhookEndpoint.findOneAndUpdate(
+    { _id: webhookId, tenantId },
+    { $set: { signingSecretHash, signingSecretPreview } },
+    { new: true, runValidators: true }
+  ).select(ENDPOINT_PUBLIC_FIELDS);
+
+  if (!endpoint) {
+    throw createHttpError("Webhook endpoint was not found in this workspace.", 404);
+  }
+
+  return { endpoint, signingSecret: rawSecret };
+}
+
 export async function toggleWebhookActive({ WebhookEndpoint, tenantId, webhookId, active }) {
   if (!mongoose.isValidObjectId(webhookId)) {
     throw createHttpError("Webhook endpoint was not found in this workspace.", 404);
@@ -181,9 +213,7 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
     return res.status(error.statusCode || 400).json({ message: error.message });
   }
 
-  const rawSecret = `whsec_${randomBytes(16).toString("hex")}`;
-  const signingSecretHash = createHash("sha256").update(rawSecret).digest("hex");
-  const signingSecretPreview = `${rawSecret.slice(0, 10)}…${rawSecret.slice(-4)}`;
+  const { rawSecret, signingSecretHash, signingSecretPreview } = generateWebhookSigningSecret();
 
   const endpoint = await WebhookEndpoint.create({
     tenantId: req.user.tenantId,
@@ -242,6 +272,34 @@ router.patch("/:webhookId/status", authorizeRoles("OrgAdmin", "BillingManager"),
     });
     publishWorkspaceUpdate(req.tenantId, { resource: "webhooks", action: "updated" });
     return res.json({ endpoint });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
+});
+
+router.post("/:webhookId/rotate-secret", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { WebhookEndpoint, AuditEvent } = req.models;
+  const { webhookId } = req.params;
+
+  try {
+    const { endpoint, signingSecret } = await rotateWebhookSecret({
+      WebhookEndpoint,
+      tenantId: req.user.tenantId,
+      webhookId,
+    });
+    await recordAuditEvent({
+      AuditEvent,
+      req,
+      action: "WEBHOOK_SECRET_ROTATED",
+      resource: "webhooks",
+      resourceId: endpoint._id,
+      payload: { name: endpoint.name, signingSecretPreview: endpoint.signingSecretPreview },
+    });
+    publishWorkspaceUpdate(req.tenantId, { resource: "webhooks", action: "rotated" });
+    return res.json({ endpoint, signingSecret });
   } catch (error) {
     if (error.statusCode) {
       return res.status(error.statusCode).json({ message: error.message });
