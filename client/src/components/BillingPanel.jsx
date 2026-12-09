@@ -245,6 +245,11 @@ export default function BillingPanel({
     });
   }, [customers, decryptedCustomers]);
 
+  const customerNameById = useMemo(
+    () => new Map(resolvedCustomers.map((customer) => [customer._id, customer.displayName])),
+    [resolvedCustomers]
+  );
+
   const selectedCustomer = useMemo(
     () => resolvedCustomers.find((c) => c._id === customerId),
     [resolvedCustomers, customerId]
@@ -428,7 +433,7 @@ export default function BillingPanel({
     const rows = filteredUsageEvents.map((ev) => [
       ev.eventId,
       ev.source,
-      ev.customerNameSnapshot,
+      customerNameById.get(ev.customerId) || ev.customerNameSnapshot,
       ev.planNameSnapshot,
       ev.period,
       ev.quantity,
@@ -1056,7 +1061,7 @@ export default function BillingPanel({
                   >
                     <div className="min-w-0">
                       <p className="font-semibold text-sm text-ink-950 truncate">
-                        {record.customerNameSnapshot}{" "}
+                        {customerNameById.get(record.customerId) || record.customerNameSnapshot}{" "}
                         <span className="font-normal text-xs text-ink-500">
                           · {record.planNameSnapshot}
                         </span>
@@ -1211,7 +1216,7 @@ export default function BillingPanel({
                         <span className="truncate font-mono text-ink-600">{ev.eventId}</span>
                       </div>
                       <span className="font-mono font-semibold text-ink-900">
-                        +{ev.quantity} {ev.unitLabelSnapshot} ({ev.customerNameSnapshot})
+                        +{ev.quantity} {ev.unitLabelSnapshot} ({customerNameById.get(ev.customerId) || ev.customerNameSnapshot})
                       </span>
                     </div>
                   ))}
