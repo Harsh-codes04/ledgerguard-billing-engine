@@ -17,7 +17,7 @@ import { buildCustomerFilter, buildCustomerPayload, normalizeEncryptedEnvelope }
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
 import { togglePlanActive, updatePlanDetails, validatePlanInput } from "../src/routes/plans.js";
-import { runRecurringSubscriptionCycle } from "../src/routes/subscriptions.js";
+import { runRecurringSubscriptionCycle, updateSubscriptionQuantity } from "../src/routes/subscriptions.js";
 import {
   buildSimulatedWebhookDelivery,
   toggleWebhookActive,
@@ -932,5 +932,67 @@ test("updatePlanDetails updates tenant-scoped plans, returns previous snapshot, 
       body: { name: "API Gateway", unitLabel: "GB-month", unitPricePaise: 2400 },
     }),
     (err) => err.statusCode === 409
+  );
+});
+
+test("updateSubscriptionQuantity updates active/paused subscriptions and blocks cancelled or cross-tenant records", async () => {
+  const tenantId = new mongoose.Types.ObjectId();
+  const activeId = new mongoose.Types.ObjectId();
+  const cancelledId = new mongoose.Types.ObjectId();
+  const rows = [
+    { _id: activeId, tenantId, includedQuantity: 10, status: "active" },
+    { _id: cancelledId, tenantId, includedQuantity: 5, status: "cancelled" },
+  ];
+
+  const Subscription = {
+    async findOne(filter) {
+      const match = rows.find((r) => String(r._id) === String(filter._id) && String(r.tenantId) === String(filter.tenantId));
+      return match ? { ...match } : null;
+    },
+    async findOneAndUpdate(filter, update) {
+      const target = rows.find((r) => String(r._id) === String(filter._id) && String(r.tenantId) === String(filter.tenantId));
+      if (!target) return null;
+      target.includedQuantity = update.$set.includedQuantity;
+      return { ...target };
+    },
+  };
+
+  const updated = await updateSubscriptionQuantity({
+    Subscription,
+    tenantId: String(tenantId),
+    subscriptionId: String(activeId),
+    includedQuantity: 40,
+  });
+  assert.equal(updated.previousQuantity, 10);
+  assert.equal(updated.subscription.includedQuantity, 40);
+
+  await assert.rejects(
+    () => updateSubscriptionQuantity({
+      Subscription,
+      tenantId: String(tenantId),
+      subscriptionId: String(activeId),
+      includedQuantity: 0,
+    }),
+    (err) => err.statusCode === 400
+  );
+
+  await assert.rejects(
+    () => updateSubscriptionQuantity({
+      Subscription,
+      tenantId: String(tenantId),
+      subscriptionId: String(cancelledId),
+      includedQuantity: 20,
+    }),
+    (err) => err.statusCode === 409
+  );
+
+  await assert.rejects(
+    () => updateSubscriptionQuantity({
+      Subscription,
+      tenantId: String(new mongoose.Types.ObjectId()),
+      subscriptionId: String(activeId),
+      includedQuantity: 20,
+    }),
+    (err) => err.statusCode === 404
   );
 });

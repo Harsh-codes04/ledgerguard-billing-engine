@@ -82,6 +82,44 @@ export async function runRecurringSubscriptionCycle({ models, tenantId, period }
   return { period, totalEvaluated: activeSubscriptions.length, billedCount, skippedCount, results };
 }
 
+/**
+ * Update the included monthly quantity on an active or paused tenant-scoped subscription.
+ */
+export async function updateSubscriptionQuantity({ Subscription, tenantId, subscriptionId, includedQuantity }) {
+  if (!mongoose.isValidObjectId(subscriptionId)) {
+    const error = new Error("Subscription was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const qty = Number(includedQuantity);
+  if (!Number.isSafeInteger(qty) || qty < 1 || qty > 100_000_000) {
+    const error = new Error("Included quantity must be a whole number greater than zero.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existing = await Subscription.findOne({ _id: subscriptionId, tenantId });
+  if (!existing) {
+    const error = new Error("Subscription was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (existing.status === "cancelled") {
+    const error = new Error("Cancelled subscriptions cannot be modified.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const previousQuantity = existing.includedQuantity;
+  const subscription = await Subscription.findOneAndUpdate(
+    { _id: subscriptionId, tenantId },
+    { $set: { includedQuantity: qty } },
+    { new: true, runValidators: true }
+  );
+  return { subscription, previousQuantity };
+}
+
 router.get("/", async (req, res) => {
   const { Subscription } = req.models;
   const subscriptions = await Subscription.find({ tenantId: req.user.tenantId })
@@ -174,6 +212,33 @@ router.patch("/:subscriptionId/status", authorizeRoles("OrgAdmin", "BillingManag
   });
   publishWorkspaceUpdate(req.tenantId, { resource: "subscriptions", action: "updated" });
   return res.json({ subscription });
+});
+
+router.patch("/:subscriptionId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Subscription, AuditEvent } = req.models;
+  try {
+    const { subscription, previousQuantity } = await updateSubscriptionQuantity({
+      Subscription,
+      tenantId: req.user.tenantId,
+      subscriptionId: req.params.subscriptionId,
+      includedQuantity: req.body.includedQuantity,
+    });
+    await recordAuditEvent({
+      AuditEvent,
+      req,
+      action: "SUBSCRIPTION_UPDATED",
+      resource: "subscriptions",
+      resourceId: subscription._id,
+      payload: { previousQuantity, includedQuantity: subscription.includedQuantity },
+    });
+    publishWorkspaceUpdate(req.tenantId, { resource: "subscriptions", action: "updated" });
+    return res.json({ subscription });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
 });
 
 router.post("/run-cycle", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
