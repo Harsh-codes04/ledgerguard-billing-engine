@@ -164,39 +164,10 @@ router.get("/:invoiceId/statement", async (req, res) => {
   });
 });
 
-router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
-  const { Customer, UsageRecord, Invoice, AuditEvent } = req.models;
-  const { customerId, period } = req.body;
-  const parsedDueDate = parseDueDate(req.body.dueDate);
-  const envelope = normalizeEncryptedEnvelope(req.body.encryptedEnvelope);
-  const amountCommitment = String(req.body.amountCommitment || "").trim().toLowerCase();
-  if (!mongoose.isValidObjectId(customerId)) {
-    return res.status(400).json({ message: "Choose a valid customer." });
-  }
-  if (!validPeriod(period)) {
-    return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
-  }
-  if (parsedDueDate === "invalid") {
-    return res.status(400).json({ message: "Enter a valid due date." });
-  }
-  if (envelope === "invalid") {
-    return res.status(400).json({ message: "Encrypted invoice envelope is malformed." });
-  }
-  if (amountCommitment && !/^[0-9a-f]{64}$/i.test(amountCommitment)) {
-    return res.status(400).json({ message: "Amount commitment must be a 64-character SHA-256 hex digest." });
-  }
-
-  const tenantId = req.user.tenantId;
-  const customer = await Customer.findOne({ _id: customerId, tenantId });
-  if (!customer) {
-    return res.status(404).json({ message: "Customer was not found in this workspace." });
-  }
-
-  const usageRecords = await UsageRecord.find({ tenantId, customerId, period }).sort({ createdAt: 1 });
-  if (usageRecords.length === 0) {
-    return res.status(400).json({ message: "Add at least one usage item for this customer and month first." });
-  }
-
+/**
+ * Compute itemized invoice lines and safe-integer total from period usage records.
+ */
+export function buildInvoiceLineItems(usageRecords = []) {
   const lineItems = usageRecords.map((record) => {
     const lineTotalPaise = record.quantity * record.unitPricePaiseSnapshot;
     return {
@@ -210,7 +181,198 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
   });
   const totalPaise = lineItems.reduce((sum, line) => sum + line.lineTotalPaise, 0);
   if (lineItems.some((line) => !Number.isSafeInteger(line.lineTotalPaise)) || !Number.isSafeInteger(totalPaise)) {
-    return res.status(400).json({ message: "The invoice total is too large to calculate safely." });
+    const error = new Error("The invoice total is too large to calculate safely.");
+    error.statusCode = 400;
+    throw error;
+  }
+  return { lineItems, totalPaise };
+}
+
+function parseZkInvoiceMetadata({ encryptedEnvelope, amountCommitment } = {}) {
+  const envelope = normalizeEncryptedEnvelope(encryptedEnvelope);
+  if (envelope === "invalid") {
+    const error = new Error("Encrypted invoice envelope is malformed.");
+    error.statusCode = 400;
+    throw error;
+  }
+  const cleanCommitment = String(amountCommitment || "").trim().toLowerCase();
+  if (cleanCommitment && !/^[0-9a-f]{64}$/i.test(cleanCommitment)) {
+    const error = new Error("Amount commitment must be a 64-character SHA-256 hex digest.");
+    error.statusCode = 400;
+    throw error;
+  }
+  return { envelope, amountCommitment: cleanCommitment };
+}
+
+/**
+ * Compile all uninvoiced customer usage records for a tenant and billing period into draft invoices.
+ */
+export async function generateBatchDraftInvoices({
+  models,
+  tenantId,
+  period,
+  dueDateInput,
+  zkMetadata = [],
+}) {
+  const { Customer, UsageRecord, Invoice } = models;
+  if (!validPeriod(period)) {
+    const error = new Error("Choose a billing month in YYYY-MM format.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const parsedDueDate = parseDueDate(dueDateInput);
+  if (parsedDueDate === "invalid") {
+    const error = new Error("Enter a valid due date.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (zkMetadata !== undefined && zkMetadata !== null && !Array.isArray(zkMetadata)) {
+    const error = new Error("zkMetadata must be an array of customer encryption entries.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const zkByCustomerId = new Map();
+  for (const item of zkMetadata || []) {
+    if (!item || typeof item !== "object" || !mongoose.isValidObjectId(item.customerId)) {
+      const error = new Error("Choose a valid customer for each zero-knowledge metadata entry.");
+      error.statusCode = 400;
+      throw error;
+    }
+    zkByCustomerId.set(String(item.customerId), parseZkInvoiceMetadata(item));
+  }
+
+  const usageRecords = await UsageRecord.find({ tenantId, period }).sort({ createdAt: 1 });
+  if (!usageRecords.length) {
+    return {
+      period,
+      createdCount: 0,
+      skippedCount: 0,
+      totalPaise: 0,
+      invoices: [],
+      skipped: [],
+    };
+  }
+
+  const recordsByCustomer = new Map();
+  for (const record of usageRecords) {
+    const key = String(record.customerId);
+    if (!recordsByCustomer.has(key)) recordsByCustomer.set(key, []);
+    recordsByCustomer.get(key).push(record);
+  }
+
+  const customerIds = [...recordsByCustomer.keys()];
+  const [existingInvoices, customers] = await Promise.all([
+    Invoice.find({ tenantId, period, customerId: { $in: customerIds } }).select("customerId"),
+    Customer.find({ _id: { $in: customerIds }, tenantId }).select("_id name"),
+  ]);
+
+  const existingCustomerIds = new Set(existingInvoices.map((inv) => String(inv.customerId)));
+  const customerById = new Map(customers.map((customer) => [String(customer._id), customer]));
+  const effectiveDueDate = parsedDueDate || defaultDueDate();
+  const createdInvoices = [];
+  const skipped = [];
+
+  for (const [custId, custRecords] of recordsByCustomer.entries()) {
+    if (existingCustomerIds.has(custId)) {
+      skipped.push({ customerId: custId, reason: "already-invoiced" });
+      continue;
+    }
+
+    const customer = customerById.get(custId);
+    if (!customer) {
+      skipped.push({ customerId: custId, reason: "customer-not-found" });
+      continue;
+    }
+
+    let lineItems;
+    let totalPaise;
+    try {
+      ({ lineItems, totalPaise } = buildInvoiceLineItems(custRecords));
+    } catch {
+      skipped.push({ customerId: custId, reason: "amount-overflow" });
+      continue;
+    }
+
+    const zk = zkByCustomerId.get(custId);
+    const envelope = zk?.envelope || null;
+    const amountCommitment = zk?.amountCommitment || "";
+
+    try {
+      const invoice = await Invoice.create({
+        tenantId,
+        customerId: customer._id,
+        customerNameSnapshot: envelope ? "Encrypted Customer" : customer.name,
+        period,
+        lineItems,
+        totalPaise,
+        status: "draft",
+        dueDate: effectiveDueDate,
+        encryptedEnvelope: envelope,
+        amountCommitment,
+      });
+      createdInvoices.push(invoice);
+    } catch (error) {
+      if (error?.code === 11000) {
+        skipped.push({ customerId: custId, reason: "already-invoiced" });
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  const batchTotalPaise = createdInvoices.reduce((sum, inv) => sum + (Number(inv.totalPaise) || 0), 0);
+  return {
+    period,
+    createdCount: createdInvoices.length,
+    skippedCount: skipped.length,
+    totalPaise: batchTotalPaise,
+    invoices: createdInvoices,
+    skipped,
+  };
+}
+
+router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { Customer, UsageRecord, Invoice, AuditEvent } = req.models;
+  const { customerId, period } = req.body;
+  const parsedDueDate = parseDueDate(req.body.dueDate);
+  if (!mongoose.isValidObjectId(customerId)) {
+    return res.status(400).json({ message: "Choose a valid customer." });
+  }
+  if (!validPeriod(period)) {
+    return res.status(400).json({ message: "Choose a billing month in YYYY-MM format." });
+  }
+  if (parsedDueDate === "invalid") {
+    return res.status(400).json({ message: "Enter a valid due date." });
+  }
+
+  let envelope;
+  let amountCommitment;
+  try {
+    ({ envelope, amountCommitment } = parseZkInvoiceMetadata(req.body));
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
+  }
+
+  const tenantId = req.user.tenantId;
+  const customer = await Customer.findOne({ _id: customerId, tenantId });
+  if (!customer) {
+    return res.status(404).json({ message: "Customer was not found in this workspace." });
+  }
+
+  const usageRecords = await UsageRecord.find({ tenantId, customerId, period }).sort({ createdAt: 1 });
+  if (usageRecords.length === 0) {
+    return res.status(400).json({ message: "Add at least one usage item for this customer and month first." });
+  }
+
+  let lineItems;
+  let totalPaise;
+  try {
+    ({ lineItems, totalPaise } = buildInvoiceLineItems(usageRecords));
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ message: error.message });
   }
 
   const invoice = await Invoice.create({
@@ -235,6 +397,45 @@ router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) 
   });
   publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "created" });
   return res.status(201).json({ invoice });
+});
+
+router.post("/generate-batch", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { AuditEvent } = req.models;
+  const tenantId = req.user.tenantId;
+
+  try {
+    const result = await generateBatchDraftInvoices({
+      models: req.models,
+      tenantId,
+      period: req.body?.period,
+      dueDateInput: req.body?.dueDate,
+      zkMetadata: req.body?.zkMetadata,
+    });
+
+    if (result.createdCount > 0) {
+      await recordAuditEvent({
+        AuditEvent,
+        req,
+        action: "INVOICES_BATCH_GENERATED",
+        resource: "invoices",
+        payload: {
+          period: result.period,
+          createdCount: result.createdCount,
+          skippedCount: result.skippedCount,
+          totalPaise: result.totalPaise,
+          zkEncryptedCount: result.invoices.filter((inv) => Boolean(inv.encryptedEnvelope)).length,
+        },
+      });
+      publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "batch-created" });
+    }
+
+    return res.status(result.createdCount > 0 ? 201 : 200).json(result);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
 });
 
 /**

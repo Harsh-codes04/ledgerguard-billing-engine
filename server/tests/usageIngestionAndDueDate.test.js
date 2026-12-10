@@ -9,9 +9,11 @@ import {
   summarizeReceivablesAging,
 } from "../src/routes/analytics.js";
 import {
+  buildInvoiceLineItems,
   buildInvoiceStatement,
   defaultDueDate,
   discardDraftInvoice,
+  generateBatchDraftInvoices,
   isInvoiceOverdue,
   parseDueDate,
   updateInvoiceDueDate,
@@ -35,6 +37,17 @@ function createInMemoryBillingModels() {
       async findOne({ _id, tenantId }) {
         return customers.find((c) => String(c._id) === String(_id) && String(c.tenantId) === String(tenantId)) || null;
       },
+      find({ _id, tenantId }) {
+        const idSet = _id?.$in ? new Set(_id.$in.map(String)) : null;
+        const rows = customers.filter(
+          (c) => String(c.tenantId) === String(tenantId) && (!idSet || idSet.has(String(c._id)))
+        );
+        return {
+          select() {
+            return Promise.resolve(rows);
+          },
+        };
+      },
     },
     Plan: {
       async findOne({ _id, tenantId, active }) {
@@ -47,6 +60,36 @@ function createInMemoryBillingModels() {
       },
       async findOne({ _id, tenantId }) {
         return invoices.find((i) => String(i._id) === String(_id) && String(i.tenantId) === String(tenantId)) || null;
+      },
+      find({ tenantId, period, customerId }) {
+        const idSet = customerId?.$in ? new Set(customerId.$in.map(String)) : null;
+        const rows = invoices.filter(
+          (i) =>
+            String(i.tenantId) === String(tenantId) &&
+            (!period || i.period === period) &&
+            (!idSet || idSet.has(String(i.customerId)))
+        );
+        return {
+          select() {
+            return Promise.resolve(rows);
+          },
+        };
+      },
+      async create(doc) {
+        const duplicate = invoices.some(
+          (i) =>
+            String(i.tenantId) === String(doc.tenantId) &&
+            String(i.customerId) === String(doc.customerId) &&
+            i.period === doc.period
+        );
+        if (duplicate) {
+          const error = new Error("Duplicate invoice");
+          error.code = 11000;
+          throw error;
+        }
+        const created = { _id: new mongoose.Types.ObjectId(), ...doc, createdAt: new Date() };
+        invoices.push(created);
+        return created;
       },
       async findOneAndUpdate({ _id, tenantId, status }, update) {
         const idx = invoices.findIndex((i) => {
@@ -89,6 +132,16 @@ function createInMemoryBillingModels() {
       },
     },
     UsageRecord: {
+      find({ tenantId, period }) {
+        const rows = records.filter(
+          (r) => String(r.tenantId) === String(tenantId) && (!period || r.period === period)
+        );
+        return {
+          sort() {
+            return Promise.resolve([...rows].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)));
+          },
+        };
+      },
       async findOne({ tenantId, customerId, planId, period }) {
         return records.find((r) =>
           String(r.tenantId) === String(tenantId) &&
@@ -109,7 +162,7 @@ function createInMemoryBillingModels() {
     },
   };
 
-  return { tenantId: String(tenantA), customerId: String(customerA), planId: String(planA), models, events, records, invoices };
+  return { tenantId: String(tenantA), customerId: String(customerA), planId: String(planA), models, customers, plans, events, records, invoices };
 }
 
 test("ingestUsageEvent accumulates distinct events and idempotently replays duplicate eventId", async () => {
@@ -688,4 +741,221 @@ test("summarizeReceivablesAging buckets draft, current sent, and overdue receiva
     overdue16to30: { count: 2, totalPaise: 50_000 },
     overdue31Plus: { count: 1, totalPaise: 40_000 },
   });
+});
+
+test("buildInvoiceLineItems computes line totals and rejects unsafe integer overflows", () => {
+  const planA = new mongoose.Types.ObjectId();
+  const planB = new mongoose.Types.ObjectId();
+  const result = buildInvoiceLineItems([
+    {
+      planId: planA,
+      planNameSnapshot: "API Requests",
+      quantity: 10,
+      unitLabelSnapshot: "1k calls",
+      unitPricePaiseSnapshot: 12_000,
+    },
+    {
+      planId: planB,
+      planNameSnapshot: "Object Storage",
+      quantity: 5,
+      unitLabelSnapshot: "GB",
+      unitPricePaiseSnapshot: 2_500,
+    },
+  ]);
+
+  assert.equal(result.totalPaise, 132_500);
+  assert.equal(result.lineItems.length, 2);
+  assert.equal(result.lineItems[0].lineTotalPaise, 120_000);
+  assert.equal(result.lineItems[1].lineTotalPaise, 12_500);
+
+  assert.throws(
+    () =>
+      buildInvoiceLineItems([
+        {
+          planId: planA,
+          planNameSnapshot: "Overflow Plan",
+          quantity: Number.MAX_SAFE_INTEGER,
+          unitLabelSnapshot: "unit",
+          unitPricePaiseSnapshot: 2,
+        },
+      ]),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("generateBatchDraftInvoices compiles uninvoiced customers, applies ZK metadata, skips invoiced periods, and enforces tenant isolation", async () => {
+  const ctx = createInMemoryBillingModels();
+  const customerB = new mongoose.Types.ObjectId();
+  const planB = new mongoose.Types.ObjectId();
+  const otherTenant = new mongoose.Types.ObjectId();
+  const otherCustomer = new mongoose.Types.ObjectId();
+
+  ctx.customers.push(
+    { _id: customerB, tenantId: ctx.tenantId, name: "Encrypted Customer" },
+    { _id: otherCustomer, tenantId: otherTenant, name: "Other Tenant Customer" }
+  );
+
+  ctx.records.push(
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: ctx.tenantId,
+      customerId: ctx.customerId,
+      planId: ctx.planId,
+      customerNameSnapshot: "Northstar Coffee Roasters — Demo",
+      planNameSnapshot: "API requests (1,000 calls) — Demo",
+      unitLabelSnapshot: "1k calls",
+      unitPricePaiseSnapshot: 12_000,
+      period: "2026-12",
+      quantity: 3,
+      createdAt: 1,
+    },
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: ctx.tenantId,
+      customerId: customerB,
+      planId: ctx.planId,
+      customerNameSnapshot: "Encrypted Customer",
+      planNameSnapshot: "API requests (1,000 calls) — Demo",
+      unitLabelSnapshot: "1k calls",
+      unitPricePaiseSnapshot: 12_000,
+      period: "2026-12",
+      quantity: 2,
+      createdAt: 2,
+    },
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: ctx.tenantId,
+      customerId: customerB,
+      planId: planB,
+      customerNameSnapshot: "Encrypted Customer",
+      planNameSnapshot: "Object Storage",
+      unitLabelSnapshot: "GB",
+      unitPricePaiseSnapshot: 5_000,
+      period: "2026-12",
+      quantity: 4,
+      createdAt: 3,
+    },
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: otherTenant,
+      customerId: otherCustomer,
+      planId: ctx.planId,
+      customerNameSnapshot: "Other Tenant Customer",
+      planNameSnapshot: "API requests",
+      unitLabelSnapshot: "1k calls",
+      unitPricePaiseSnapshot: 12_000,
+      period: "2026-12",
+      quantity: 10,
+      createdAt: 4,
+    }
+  );
+
+  const commitment = createHash("sha256")
+    .update(`44000:${"ab".repeat(16)}`)
+    .digest("hex");
+
+  const firstRun = await generateBatchDraftInvoices({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    period: "2026-12",
+    dueDateInput: "2027-01-10",
+    zkMetadata: [
+      {
+        customerId: String(customerB),
+        amountCommitment: commitment,
+        encryptedEnvelope: {
+          version: 1,
+          ciphertextBase64: "batchCipher==",
+          ivBase64: "batchIv==",
+          blindIndex: "cd".repeat(32),
+        },
+      },
+    ],
+  });
+
+  assert.equal(firstRun.createdCount, 2);
+  assert.equal(firstRun.skippedCount, 0);
+  assert.equal(firstRun.totalPaise, 80_000);
+  assert.equal(ctx.invoices.length, 2);
+
+  const invA = firstRun.invoices.find((inv) => String(inv.customerId) === String(ctx.customerId));
+  const invB = firstRun.invoices.find((inv) => String(inv.customerId) === String(customerB));
+  assert.equal(invA.totalPaise, 36_000);
+  assert.equal(invA.customerNameSnapshot, "Northstar Coffee Roasters — Demo");
+  assert.equal(invA.dueDate.toISOString(), "2027-01-10T23:59:59.999Z");
+  assert.equal(invA.encryptedEnvelope, null);
+
+  assert.equal(invB.totalPaise, 44_000);
+  assert.equal(invB.lineItems.length, 2);
+  assert.equal(invB.customerNameSnapshot, "Encrypted Customer");
+  assert.equal(invB.amountCommitment, commitment);
+  assert.equal(invB.encryptedEnvelope.ciphertextBase64, "batchCipher==");
+
+  const secondRun = await generateBatchDraftInvoices({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    period: "2026-12",
+  });
+  assert.equal(secondRun.createdCount, 0);
+  assert.equal(secondRun.skippedCount, 2);
+  assert.deepEqual(
+    secondRun.skipped.map((item) => item.reason),
+    ["already-invoiced", "already-invoiced"]
+  );
+  assert.equal(ctx.invoices.length, 2);
+
+  const emptyPeriodRun = await generateBatchDraftInvoices({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    period: "2026-10",
+  });
+  assert.equal(emptyPeriodRun.createdCount, 0);
+  assert.equal(emptyPeriodRun.skippedCount, 0);
+});
+
+test("generateBatchDraftInvoices validates period, dueDate, and malformed ZK metadata", async () => {
+  const ctx = createInMemoryBillingModels();
+
+  await assert.rejects(
+    () => generateBatchDraftInvoices({ models: ctx.models, tenantId: ctx.tenantId, period: "2026-13" }),
+    (err) => err.statusCode === 400
+  );
+
+  await assert.rejects(
+    () =>
+      generateBatchDraftInvoices({
+        models: ctx.models,
+        tenantId: ctx.tenantId,
+        period: "2026-12",
+        dueDateInput: "2026-02-30",
+      }),
+    (err) => err.statusCode === 400
+  );
+
+  await assert.rejects(
+    () =>
+      generateBatchDraftInvoices({
+        models: ctx.models,
+        tenantId: ctx.tenantId,
+        period: "2026-12",
+        zkMetadata: [{ customerId: "bad-id" }],
+      }),
+    (err) => err.statusCode === 400
+  );
+
+  await assert.rejects(
+    () =>
+      generateBatchDraftInvoices({
+        models: ctx.models,
+        tenantId: ctx.tenantId,
+        period: "2026-12",
+        zkMetadata: [
+          {
+            customerId: ctx.customerId,
+            encryptedEnvelope: { ciphertextBase64: "" },
+          },
+        ],
+      }),
+    (err) => err.statusCode === 400
+  );
 });

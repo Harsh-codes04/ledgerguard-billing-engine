@@ -333,6 +333,33 @@ export default function BillingPanel({
     );
   }, [selectedCustomerUninvoicedRecords]);
 
+  const uninvoicedCustomerSummaries = useMemo(() => {
+    const invoicedCustomerIds = new Set(
+      invoices.filter((inv) => inv.period === period).map((inv) => inv.customerId)
+    );
+    const grouped = new Map();
+    for (const record of usageRecords) {
+      if (record.period !== period || invoicedCustomerIds.has(record.customerId)) continue;
+      if (!grouped.has(record.customerId)) {
+        grouped.set(record.customerId, {
+          customerId: record.customerId,
+          customerName: customerNameById.get(record.customerId) || record.customerNameSnapshot,
+          lineCount: 0,
+          totalPaise: 0,
+        });
+      }
+      const entry = grouped.get(record.customerId);
+      entry.lineCount += 1;
+      entry.totalPaise += Number(record.quantity || 0) * Number(record.unitPricePaiseSnapshot || 0);
+    }
+    return [...grouped.values()];
+  }, [usageRecords, invoices, period, customerNameById]);
+
+  const uninvoicedPeriodTotalPaise = useMemo(
+    () => uninvoicedCustomerSummaries.reduce((sum, item) => sum + item.totalPaise, 0),
+    [uninvoicedCustomerSummaries]
+  );
+
   async function addUsage(event) {
     event.preventDefault();
     setError("");
@@ -480,6 +507,28 @@ export default function BillingPanel({
     }
   }
 
+  async function buildZkInvoiceFields({ customerName, targetPeriod, totalPaise, lineCount }) {
+    const commitmentNonce = makeHexNonce(16);
+    const amountCommitment = await computeCommitment(totalPaise, commitmentNonce);
+    const encryptedEnvelopePayload = await encrypt({
+      customerName,
+      period: targetPeriod,
+      commitmentNonce,
+      totalPaise,
+      lineCount,
+    });
+    const hmacIndex = await blindIndex(customerName);
+    return {
+      amountCommitment,
+      encryptedEnvelope: {
+        version: 1,
+        ciphertextBase64: encryptedEnvelopePayload.ciphertextBase64,
+        ivBase64: encryptedEnvelopePayload.ivBase64,
+        blindIndex: hmacIndex,
+      },
+    };
+  }
+
   async function generateInvoice() {
     setError("");
     setSuccess("");
@@ -487,25 +536,12 @@ export default function BillingPanel({
     try {
       let encryptedFields = {};
       if (isUnlocked && selectedCustomer) {
-        const commitmentNonce = makeHexNonce(16);
-        const amountCommitment = await computeCommitment(selectedCustomerUninvoicedTotal, commitmentNonce);
-        const encryptedEnvelopePayload = await encrypt({
+        encryptedFields = await buildZkInvoiceFields({
           customerName: selectedCustomer.displayName,
-          period,
-          commitmentNonce,
+          targetPeriod: period,
           totalPaise: selectedCustomerUninvoicedTotal,
           lineCount: selectedCustomerUninvoicedRecords.length,
         });
-        const hmacIndex = await blindIndex(selectedCustomer.displayName);
-        encryptedFields = {
-          amountCommitment,
-          encryptedEnvelope: {
-            version: 1,
-            ciphertextBase64: encryptedEnvelopePayload.ciphertextBase64,
-            ivBase64: encryptedEnvelopePayload.ivBase64,
-            blindIndex: hmacIndex,
-          },
-        };
       }
       const data = await apiRequest("/api/invoices", {
         method: "POST",
@@ -518,6 +554,55 @@ export default function BillingPanel({
           : `Draft invoice generated for ${data.invoice.customerNameSnapshot} (${period}) totaling ${formatMoney(data.invoice.totalPaise)}.`
       );
       setExpandedInvoiceId(data.invoice._id);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateBatchInvoices() {
+    if (!uninvoicedCustomerSummaries.length) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const zkMetadata = isUnlocked
+        ? await Promise.all(
+            uninvoicedCustomerSummaries.map(async (item) => ({
+              customerId: item.customerId,
+              ...(await buildZkInvoiceFields({
+                customerName: item.customerName,
+                targetPeriod: period,
+                totalPaise: item.totalPaise,
+                lineCount: item.lineCount,
+              })),
+            }))
+          )
+        : undefined;
+
+      const data = await apiRequest("/api/invoices/generate-batch", {
+        method: "POST",
+        body: {
+          period,
+          ...(dueDate ? { dueDate } : {}),
+          ...(zkMetadata?.length ? { zkMetadata } : {}),
+        },
+      });
+
+      if (data.invoices?.length) {
+        const createdIds = new Set(data.invoices.map((inv) => inv._id));
+        onInvoicesChanged([...data.invoices, ...invoices.filter((inv) => !createdIds.has(inv._id))]);
+      }
+
+      if (data.createdCount > 0) {
+        const skippedNote = data.skippedCount ? `, ${data.skippedCount} skipped` : "";
+        setSuccess(
+          `Compiled ${data.createdCount} ${isUnlocked ? "zero-knowledge " : ""}draft invoice${data.createdCount === 1 ? "" : "s"} for ${period} totaling ${formatMoney(data.totalPaise)}${skippedNote}.`
+        );
+      } else {
+        setSuccess(`All customers with usage in ${period} already have invoices (${data.skippedCount} skipped).`);
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -1258,7 +1343,7 @@ export default function BillingPanel({
           {/* Period total & invoice generator CTA */}
           <div className="border-t border-ivory-200 pt-4 space-y-3">
             <div className="flex items-center justify-between text-xs text-ink-600">
-              <span>Uninvoiced period consumption:</span>
+              <span>Total period metered consumption:</span>
               <strong className="font-mono text-sm text-ink-950">
                 {formatMoney(monthTotalPaise)}
               </strong>
@@ -1283,7 +1368,7 @@ export default function BillingPanel({
                       aria-label="Invoice due date"
                       value={dueDate}
                       onChange={(event) => setDueDate(event.target.value)}
-                      disabled={Boolean(selectedInvoice)}
+                      disabled={Boolean(selectedInvoice) && uninvoicedCustomerSummaries.length === 0}
                       className="rounded-lg border border-ivory-300 bg-white px-2 py-1 text-xs font-mono text-ink-900 outline-none focus:border-jade-600 disabled:opacity-60"
                     />
                   </label>
@@ -1305,6 +1390,33 @@ export default function BillingPanel({
                       : `Generate Invoice (${formatMoney(selectedCustomerUninvoicedTotal)})`}
                   </button>
                 </div>
+              </div>
+            )}
+
+            {canManage && uninvoicedCustomerSummaries.length > 0 && (
+              <div className="rounded-xl border border-jade-200 bg-jade-50/60 p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                <div className="text-xs">
+                  <p className="font-semibold text-jade-950">
+                    Batch Draft Compilation ({period})
+                  </p>
+                  <p className="text-[11px] text-jade-800">
+                    {uninvoicedCustomerSummaries.length} uninvoiced customer{uninvoicedCustomerSummaries.length === 1 ? "" : "s"} · {formatMoney(uninvoicedPeriodTotalPaise)} ready to compile
+                    {isUnlocked ? " (ZK vault active)" : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={generateBatchInvoices}
+                  disabled={busy}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-jade-400 bg-white hover:bg-jade-100/70 px-3.5 py-2 text-xs font-bold text-jade-900 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
+                >
+                  <ReceiptText size={14} aria-hidden="true" />
+                  <span>
+                    {busy
+                      ? "Compiling…"
+                      : `Compile All Drafts (${uninvoicedCustomerSummaries.length})`}
+                  </span>
+                </button>
               </div>
             )}
 
