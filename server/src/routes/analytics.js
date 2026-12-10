@@ -41,6 +41,53 @@ export function summarizeOverdueInvoices(invoices = [], now = new Date()) {
   return { count, totalPaise };
 }
 
+const MS_PER_DAY = 86_400_000;
+
+/**
+ * Bucket open (draft and sent) invoices into receivables aging tiers.
+ */
+export function summarizeReceivablesAging(invoices = [], now = new Date()) {
+  const aging = {
+    draft: { count: 0, totalPaise: 0 },
+    current: { count: 0, totalPaise: 0 },
+    overdue1to15: { count: 0, totalPaise: 0 },
+    overdue16to30: { count: 0, totalPaise: 0 },
+    overdue31Plus: { count: 0, totalPaise: 0 },
+  };
+  const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
+
+  for (const invoice of Array.isArray(invoices) ? invoices : []) {
+    const amount = Number(invoice?.totalPaise) || 0;
+    if (invoice?.status === "draft") {
+      aging.draft.count += 1;
+      aging.draft.totalPaise += amount;
+      continue;
+    }
+    if (invoice?.status !== "sent") continue;
+
+    const dueMs = invoice.dueDate ? new Date(invoice.dueDate).getTime() : Number.NaN;
+    if (Number.isNaN(dueMs) || dueMs >= nowMs) {
+      aging.current.count += 1;
+      aging.current.totalPaise += amount;
+      continue;
+    }
+
+    const daysOverdue = Math.max(1, Math.ceil((nowMs - dueMs) / MS_PER_DAY));
+    if (daysOverdue <= 15) {
+      aging.overdue1to15.count += 1;
+      aging.overdue1to15.totalPaise += amount;
+    } else if (daysOverdue <= 30) {
+      aging.overdue16to30.count += 1;
+      aging.overdue16to30.totalPaise += amount;
+    } else {
+      aging.overdue31Plus.count += 1;
+      aging.overdue31Plus.totalPaise += amount;
+    }
+  }
+
+  return aging;
+}
+
 const VALID_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 /**
@@ -177,6 +224,7 @@ router.get("/summary", async (req, res) => {
     resourceGroups,
     sourceGroups,
     overdueAgg,
+    openInvoices,
     customerCount,
     activePlanCount,
     paymentCount,
@@ -233,6 +281,9 @@ router.get("/summary", async (req, res) => {
         },
       },
     ]),
+    Invoice.find({ tenantId, status: { $in: ["draft", "sent"] } })
+      .select("status dueDate totalPaise")
+      .lean(),
     Customer.countDocuments({ tenantId }),
     Plan.countDocuments({ tenantId, active: true }),
     LedgerEntry.countDocuments({ tenantId, eventType: "PAYMENT_RECEIVED" }),
@@ -243,6 +294,7 @@ router.get("/summary", async (req, res) => {
   const current = history.at(-1);
   const resourceBreakdown = formatResourceBreakdown(resourceGroups);
   const sourceBreakdown = formatSourceBreakdown(sourceGroups);
+  const receivablesAging = summarizeReceivablesAging(openInvoices, currentDate);
   const tierLimits = computeTierUtilization(
     req.tenant?.planTier || "STARTER",
     current.usageUnits,
@@ -259,6 +311,7 @@ router.get("/summary", async (req, res) => {
     activePlanCount,
     paymentCount,
     overdue,
+    receivablesAging,
     currentMonthUsage: { units: current.usageUnits, billedPaise: current.usageBilledPaise },
     resourceBreakdown,
     sourceBreakdown,

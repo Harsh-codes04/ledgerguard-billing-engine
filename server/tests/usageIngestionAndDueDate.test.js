@@ -6,6 +6,7 @@ import {
   formatSourceBreakdown,
   METERING_SOURCE_LABELS,
   summarizeOverdueInvoices,
+  summarizeReceivablesAging,
 } from "../src/routes/analytics.js";
 import {
   buildInvoiceStatement,
@@ -13,6 +14,7 @@ import {
   discardDraftInvoice,
   isInvoiceOverdue,
   parseDueDate,
+  updateInvoiceDueDate,
   verifyAmountCommitment,
 } from "../src/routes/invoices.js";
 import { buildUsageEventFilter, ingestUsageBatch, ingestUsageEvent } from "../src/routes/usage.js";
@@ -45,6 +47,17 @@ function createInMemoryBillingModels() {
       },
       async findOne({ _id, tenantId }) {
         return invoices.find((i) => String(i._id) === String(_id) && String(i.tenantId) === String(tenantId)) || null;
+      },
+      async findOneAndUpdate({ _id, tenantId, status }, update) {
+        const idx = invoices.findIndex((i) => {
+          if (String(i._id) !== String(_id) || String(i.tenantId) !== String(tenantId)) return false;
+          if (!status) return true;
+          if (Array.isArray(status?.$in)) return status.$in.includes(i.status);
+          return i.status === status;
+        });
+        if (idx < 0) return null;
+        invoices[idx] = { ...invoices[idx], ...update.$set };
+        return invoices[idx];
       },
       async findOneAndDelete({ _id, tenantId, status }) {
         const idx = invoices.findIndex(
@@ -595,4 +608,84 @@ test("formatSourceBreakdown normalizes Cloudify metering sources, share percenta
       sharePct: 25,
     },
   ]);
+});
+
+test("updateInvoiceDueDate updates draft/sent invoices and blocks paid, invalid, or cross-tenant records", async () => {
+  const ctx = createInMemoryBillingModels();
+  const draftId = new mongoose.Types.ObjectId();
+  const sentId = new mongoose.Types.ObjectId();
+  const paidId = new mongoose.Types.ObjectId();
+  const otherTenantId = String(new mongoose.Types.ObjectId());
+  const originalDue = new Date("2026-12-10T23:59:59.999Z");
+
+  ctx.invoices.push(
+    { _id: draftId, tenantId: ctx.tenantId, customerId: ctx.customerId, period: "2026-12", status: "draft", dueDate: originalDue, totalPaise: 15_000 },
+    { _id: sentId, tenantId: ctx.tenantId, customerId: ctx.customerId, period: "2026-11", status: "sent", dueDate: originalDue, totalPaise: 25_000 },
+    { _id: paidId, tenantId: ctx.tenantId, customerId: ctx.customerId, period: "2026-10", status: "paid", dueDate: originalDue, totalPaise: 35_000 }
+  );
+
+  await assert.rejects(
+    () => updateInvoiceDueDate({ models: ctx.models, tenantId: ctx.tenantId, invoiceId: "bad-id", dueDateInput: "2026-12-31" }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => updateInvoiceDueDate({ models: ctx.models, tenantId: otherTenantId, invoiceId: String(draftId), dueDateInput: "2026-12-31" }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => updateInvoiceDueDate({ models: ctx.models, tenantId: ctx.tenantId, invoiceId: String(draftId), dueDateInput: "2026-02-30" }),
+    (err) => err.statusCode === 400
+  );
+
+  await assert.rejects(
+    () => updateInvoiceDueDate({ models: ctx.models, tenantId: ctx.tenantId, invoiceId: String(draftId), dueDateInput: "" }),
+    (err) => err.statusCode === 400
+  );
+
+  await assert.rejects(
+    () => updateInvoiceDueDate({ models: ctx.models, tenantId: ctx.tenantId, invoiceId: String(paidId), dueDateInput: "2026-12-31" }),
+    (err) => err.statusCode === 409
+  );
+
+  const updatedDraft = await updateInvoiceDueDate({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    invoiceId: String(draftId),
+    dueDateInput: "2026-12-28",
+  });
+  assert.equal(updatedDraft.previousDueDate.toISOString(), "2026-12-10T23:59:59.999Z");
+  assert.equal(updatedDraft.invoice.dueDate.toISOString(), "2026-12-28T23:59:59.999Z");
+
+  const updatedSent = await updateInvoiceDueDate({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    invoiceId: String(sentId),
+    dueDateInput: "2027-01-15",
+  });
+  assert.equal(updatedSent.invoice.dueDate.toISOString(), "2027-01-15T23:59:59.999Z");
+});
+
+test("summarizeReceivablesAging buckets draft, current sent, and overdue receivables accurately", () => {
+  const now = new Date("2026-12-31T12:00:00.000Z");
+  const invoices = [
+    { status: "draft", dueDate: "2026-11-01T23:59:59.999Z", totalPaise: 10_000 },
+    { status: "sent", dueDate: "2027-01-05T23:59:59.999Z", totalPaise: 20_000 },
+    { status: "sent", dueDate: null, totalPaise: 5_000 },
+    { status: "sent", dueDate: "2026-12-30T23:59:59.999Z", totalPaise: 12_000 }, // 1 day overdue
+    { status: "sent", dueDate: "2026-12-16T23:59:59.999Z", totalPaise: 18_000 }, // 15 days overdue
+    { status: "sent", dueDate: "2026-12-15T23:59:59.999Z", totalPaise: 22_000 }, // 16 days overdue
+    { status: "sent", dueDate: "2026-12-01T23:59:59.999Z", totalPaise: 28_000 }, // 30 days overdue
+    { status: "sent", dueDate: "2026-11-30T23:59:59.999Z", totalPaise: 40_000 }, // 31 days overdue
+    { status: "paid", dueDate: "2026-10-01T23:59:59.999Z", totalPaise: 99_000 }, // ignored
+  ];
+
+  assert.deepEqual(summarizeReceivablesAging(invoices, now), {
+    draft: { count: 1, totalPaise: 10_000 },
+    current: { count: 2, totalPaise: 25_000 },
+    overdue1to15: { count: 2, totalPaise: 30_000 },
+    overdue16to30: { count: 2, totalPaise: 50_000 },
+    overdue31Plus: { count: 1, totalPaise: 40_000 },
+  });
 });

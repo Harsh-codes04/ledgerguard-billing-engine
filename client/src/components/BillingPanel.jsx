@@ -160,15 +160,21 @@ export default function BillingPanel({
   const [subscriptionToEdit, setSubscriptionToEdit] = useState(null);
   const [editSubQuantity, setEditSubQuantity] = useState("1");
   const [editSubError, setEditSubError] = useState("");
+  const [invoiceForDueDate, setInvoiceForDueDate] = useState(null);
+  const [dueDateInput, setDueDateInput] = useState("");
+  const [dueDateError, setDueDateError] = useState("");
 
   useEffect(() => {
-    if (!subscriptionToEdit) return undefined;
+    if (!subscriptionToEdit && !invoiceForDueDate) return undefined;
     const onKeyDown = (event) => {
-      if (event.key === "Escape" && !busy) setSubscriptionToEdit(null);
+      if (event.key === "Escape" && !busy) {
+        setSubscriptionToEdit(null);
+        setInvoiceForDueDate(null);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [subscriptionToEdit, busy]);
+  }, [subscriptionToEdit, invoiceForDueDate, busy]);
 
   useEffect(() => {
     if (customers.length && !customers.some((customer) => customer._id === customerId)) {
@@ -741,6 +747,45 @@ export default function BillingPanel({
       setDraftToDiscard(null);
     } catch (requestError) {
       setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openDueDateModal(invoice) {
+    setDueDateError("");
+    setSuccess("");
+    setInvoiceForDueDate(invoice);
+    setDueDateInput(
+      invoice?.dueDate ? new Date(invoice.dueDate).toISOString().slice(0, 10) : defaultDueDateInput(15)
+    );
+  }
+
+  async function saveInvoiceDueDate(event) {
+    event.preventDefault();
+    if (!invoiceForDueDate) return;
+    setDueDateError("");
+    setSuccess("");
+    const cleanDate = String(dueDateInput || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      setDueDateError("Choose a valid due date in YYYY-MM-DD format.");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const data = await apiRequest(`/api/invoices/${invoiceForDueDate._id}/due-date`, {
+        method: "PATCH",
+        body: { dueDate: cleanDate },
+      });
+      onInvoicesChanged(
+        invoices.map((item) => (item._id === invoiceForDueDate._id ? data.invoice : item))
+      );
+      const targetName = invoiceForDueDate.displayCustomerName || invoiceForDueDate.customerNameSnapshot;
+      setInvoiceForDueDate(null);
+      setSuccess(`Updated due date for ${targetName} (${data.invoice.period}) to ${formatDateLabel(data.invoice.dueDate)}.`);
+    } catch (requestError) {
+      setDueDateError(requestError.message);
     } finally {
       setBusy(false);
     }
@@ -1654,6 +1699,20 @@ export default function BillingPanel({
                         <span>Statement</span>
                       </button>
 
+                      {canManage && invoice.status !== "paid" && (
+                        <button
+                          type="button"
+                          onClick={() => openDueDateModal(invoice)}
+                          disabled={busy}
+                          aria-label={`Edit due date for ${invoice.displayCustomerName}`}
+                          title="Update invoice due date"
+                          className="inline-flex items-center gap-1 rounded-lg border border-ivory-300 bg-white px-2.5 py-1 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition disabled:opacity-60"
+                        >
+                          <Calendar size={13} aria-hidden="true" />
+                          <span>Due Date</span>
+                        </button>
+                      )}
+
                       {canManage && invoice.status === "draft" && (
                         <button
                           type="button"
@@ -1991,6 +2050,111 @@ export default function BillingPanel({
                 className="rounded-xl bg-forest-900 hover:bg-forest-850 px-4 py-2 text-xs font-bold text-ivory-100 transition disabled:opacity-60"
               >
                 {busy ? "Saving…" : "Save Quantity"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {invoiceForDueDate && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-due-date-title"
+        >
+          <button
+            type="button"
+            onClick={() => !busy && setInvoiceForDueDate(null)}
+            aria-label="Close due date dialog"
+            className="fixed inset-0 bg-forest-950/60 backdrop-blur-sm"
+          />
+          <form
+            onSubmit={saveInvoiceDueDate}
+            className="relative w-full max-w-md rounded-2xl border border-ivory-300 bg-white p-6 shadow-modal space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-jade-700 font-display">
+                  Payment Terms
+                </p>
+                <h3 id="edit-due-date-title" className="mt-0.5 font-display text-base font-bold text-ink-950">
+                  Update Invoice Due Date
+                </h3>
+                <p className="mt-1 text-xs text-ink-500">
+                  {invoiceForDueDate.displayCustomerName || invoiceForDueDate.customerNameSnapshot} ·{" "}
+                  <span className="font-mono">{invoiceForDueDate.period}</span> ({formatMoney(invoiceForDueDate.totalPaise)})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !busy && setInvoiceForDueDate(null)}
+                aria-label="Close"
+                className="rounded-lg p-1.5 text-ink-400 hover:bg-ivory-200 hover:text-ink-700"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {dueDateError && (
+              <div className="flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800" role="alert">
+                <AlertCircle size={14} className="shrink-0" />
+                <span>{dueDateError}</span>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="editInvoiceDueDate"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-600"
+              >
+                Due Date <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="editInvoiceDueDate"
+                type="date"
+                value={dueDateInput}
+                onChange={(event) => setDueDateInput(event.target.value)}
+                required
+                className="w-full rounded-xl border border-ivory-300 bg-ivory-50 px-3.5 py-2.5 text-sm font-mono text-ink-900 outline-none transition focus:border-jade-600 focus:bg-white focus:ring-2 focus:ring-jade-500/20"
+              />
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-ink-400 mr-1">Quick terms:</span>
+                {[15, 30, 45].map((days) => {
+                  const presetDate = defaultDueDateInput(days);
+                  return (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => setDueDateInput(presetDate)}
+                      className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold transition ${
+                        dueDateInput === presetDate
+                          ? "bg-jade-600 text-white"
+                          : "bg-ivory-200 text-ink-700 hover:bg-ivory-300"
+                      }`}
+                    >
+                      Net-{days}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setInvoiceForDueDate(null)}
+                disabled={busy}
+                className="rounded-xl border border-ivory-300 px-3.5 py-2 text-xs font-semibold text-ink-700 hover:bg-ivory-200 transition disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy || !dueDateInput}
+                className="rounded-xl bg-forest-900 hover:bg-forest-850 px-4 py-2 text-xs font-bold text-ivory-100 transition disabled:opacity-60"
+              >
+                {busy ? "Saving…" : "Save Due Date"}
               </button>
             </div>
           </form>

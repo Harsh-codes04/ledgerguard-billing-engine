@@ -270,6 +270,87 @@ export async function discardDraftInvoice({ models, tenantId, invoiceId }) {
   return deleted;
 }
 
+/**
+ * Update the due date on a tenant-scoped draft or sent invoice.
+ * Paid invoices remain immutable and are rejected with 409.
+ */
+export async function updateInvoiceDueDate({ models, tenantId, invoiceId, dueDateInput }) {
+  const { Invoice } = models;
+  if (!mongoose.isValidObjectId(invoiceId)) {
+    const error = new Error("Invoice was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const parsedDueDate = parseDueDate(dueDateInput);
+  if (!parsedDueDate || parsedDueDate === "invalid") {
+    const error = new Error("Enter a valid due date in YYYY-MM-DD format.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existing = await Invoice.findOne({ _id: invoiceId, tenantId });
+  if (!existing) {
+    const error = new Error("Invoice was not found in this workspace.");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (existing.status === "paid") {
+    const error = new Error("Paid invoices are settled and their due date cannot be changed.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const previousDueDate = existing.dueDate || null;
+  const invoice = await Invoice.findOneAndUpdate(
+    { _id: invoiceId, tenantId, status: { $in: ["draft", "sent"] } },
+    { $set: { dueDate: parsedDueDate } },
+    { new: true, runValidators: true }
+  );
+  if (!invoice) {
+    const error = new Error("Invoice status changed while updating due date. Refresh and try again.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  return { invoice, previousDueDate };
+}
+
+router.patch("/:invoiceId/due-date", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { AuditEvent } = req.models;
+  const { invoiceId } = req.params;
+  const tenantId = req.tenantId;
+
+  try {
+    const { invoice, previousDueDate } = await updateInvoiceDueDate({
+      models: req.models,
+      tenantId,
+      invoiceId,
+      dueDateInput: req.body?.dueDate,
+    });
+    await recordAuditEvent({
+      AuditEvent,
+      req,
+      action: "INVOICE_DUE_DATE_UPDATED",
+      resource: "invoices",
+      resourceId: invoice._id,
+      payload: {
+        invoiceId: invoice._id,
+        status: invoice.status,
+        previousDueDate,
+        dueDate: invoice.dueDate,
+      },
+    });
+    publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "due-date-updated" });
+    return res.json({ invoice });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
+});
+
 router.delete("/:invoiceId", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
   const { AuditEvent } = req.models;
   const { invoiceId } = req.params;

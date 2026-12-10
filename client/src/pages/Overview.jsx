@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../api.js";
+import InvoiceStatementModal from "../components/InvoiceStatementModal.jsx";
 import { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useVault } from "../context/VaultContext.jsx";
@@ -121,12 +122,14 @@ export default function Overview() {
   const [analytics, setAnalytics] = useState({
     history: [],
     overdue: { count: 0, totalPaise: 0 },
+    receivablesAging: null,
     currentMonthUsage: { units: 0, billedPaise: 0 },
     resourceBreakdown: [],
     sourceBreakdown: [],
     tierLimits: null,
     tenantIsolation: null,
   });
+  const [statementInvoice, setStatementInvoice] = useState(null);
   const [health, setHealth] = useState(null);
   const [tierBusy, setTierBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -367,6 +370,31 @@ export default function Overview() {
         row.units || 0,
         ((row.billedPaise || 0) / 100).toFixed(2),
         row.sharePct || 0,
+      ]),
+    });
+  }
+
+  const agingBuckets = useMemo(() => {
+    const aging = analytics.receivablesAging;
+    if (!aging) return [];
+    return [
+      { key: "draft", label: "Draft (Unsent)", tone: "border-ivory-300 bg-ivory-50 text-ink-800", ...aging.draft },
+      { key: "current", label: "Current Sent", tone: "border-jade-200 bg-jade-50 text-jade-900", ...aging.current },
+      { key: "overdue1to15", label: "1–15d Overdue", tone: "border-champagne-300 bg-champagne-50 text-champagne-900", ...aging.overdue1to15 },
+      { key: "overdue16to30", label: "16–30d Overdue", tone: "border-rose-200 bg-rose-50 text-rose-800", ...aging.overdue16to30 },
+      { key: "overdue31Plus", label: "31+d Overdue", tone: "border-rose-300 bg-rose-100/70 text-rose-900", ...aging.overdue31Plus },
+    ];
+  }, [analytics.receivablesAging]);
+
+  function exportReceivablesAgingCsv() {
+    if (!agingBuckets.length) return;
+    downloadCsvFile({
+      filename: `ledgerguard-receivables-aging-${new Date().toISOString().slice(0, 10)}.csv`,
+      headings: ["Aging Bucket", "Invoice Count", "Total Amount (INR)"],
+      rows: agingBuckets.map((bucket) => [
+        bucket.label,
+        bucket.count || 0,
+        ((bucket.totalPaise || 0) / 100).toFixed(2),
       ]),
     });
   }
@@ -798,6 +826,40 @@ export default function Overview() {
         )}
       </section>
 
+      {/* Accounts Receivable Aging Strip */}
+      {agingBuckets.length > 0 && (
+        <section className="rounded-2xl border border-ivory-300 bg-white p-5 sm:p-6 shadow-card" aria-label="Accounts receivable aging">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ivory-200 pb-4">
+            <div>
+              <p className="text-[10px] font-extrabold uppercase tracking-widest text-ink-500 font-display">
+                Open Receivables Posture
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold text-ink-950">
+                Accounts Receivable Aging
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={exportReceivablesAgingCsv}
+              className="inline-flex items-center gap-1 rounded-xl border border-ivory-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink-700 transition hover:bg-ivory-100"
+            >
+              <Download size={12} /> CSV
+            </button>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {agingBuckets.map((bucket) => (
+              <article key={bucket.key} className={`rounded-xl border p-3.5 ${bucket.tone}`}>
+                <p className="text-[10px] font-extrabold uppercase tracking-wider opacity-80">{bucket.label}</p>
+                <p className="mt-1.5 font-mono text-lg font-extrabold">{formatMoney(bucket.totalPaise)}</p>
+                <p className="mt-1 text-[11px] font-semibold opacity-80">
+                  {bucket.count} invoice{bucket.count === 1 ? "" : "s"}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Workspace Isolation & Cryptographic Posture Strip */}
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Workspace isolation and security posture">
         <article className="flex items-center gap-3 rounded-2xl border border-ivory-300 bg-white px-4 py-3.5 shadow-card">
@@ -874,7 +936,12 @@ export default function Overview() {
             </div>
           ) : recentInvoices.length > 0 ? (
             <div className="divide-y divide-ivory-200">
-              {recentInvoices.map((invoice) => (
+              {recentInvoices.map((invoice) => {
+                const isOverdue =
+                  invoice.status === "sent" &&
+                  invoice.dueDate &&
+                  new Date(invoice.dueDate).getTime() < Date.now();
+                return (
                 <div
                   key={invoice._id}
                   className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-3 last:pb-1"
@@ -905,14 +972,27 @@ export default function Overview() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <span className="font-mono font-bold text-sm text-ink-900">
                       {formatMoney(invoice.totalPaise)}
                     </span>
                     <StatusBadge status={invoice.status} />
+                    {isOverdue && (
+                      <span className="inline-flex items-center rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700">
+                        Overdue
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setStatementInvoice(invoice)}
+                      className="rounded-lg border border-ivory-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink-700 hover:bg-ivory-100 transition"
+                    >
+                      Statement
+                    </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="py-14 text-center">
@@ -1009,6 +1089,13 @@ export default function Overview() {
           </div>
         </article>
       </section>
+
+      {statementInvoice && (
+        <InvoiceStatementModal
+          invoice={statementInvoice}
+          onClose={() => setStatementInvoice(null)}
+        />
+      )}
     </div>
   );
 }
