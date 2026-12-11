@@ -315,6 +315,21 @@ export default function BillingPanel({
     });
   }, [resolvedInvoices, invoiceSearch, invoiceStatus]);
 
+  const draftInvoices = useMemo(
+    () => resolvedInvoices.filter((invoice) => invoice.status === "draft"),
+    [resolvedInvoices]
+  );
+
+  const periodDraftInvoices = useMemo(
+    () => draftInvoices.filter((invoice) => invoice.period === period),
+    [draftInvoices, period]
+  );
+
+  const draftInvoicesTotalPaise = useMemo(
+    () => draftInvoices.reduce((sum, invoice) => sum + (invoice.totalPaise || 0), 0),
+    [draftInvoices]
+  );
+
   const monthTotalPaise = useMemo(() => {
     return usageRecords.reduce(
       (total, record) => total + record.quantity * record.unitPricePaiseSnapshot,
@@ -808,6 +823,34 @@ export default function BillingPanel({
       );
       setCheckoutInvoice((current) => (current?._id === invoice._id ? null : current));
       setSuccess(`Invoice for ${invoice.displayCustomerName || invoice.customerNameSnapshot} marked as ${nextStatus}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendBatchInvoices(targetPeriod = "") {
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const data = await apiRequest("/api/invoices/send-batch", {
+        method: "POST",
+        body: targetPeriod ? { period: targetPeriod } : {},
+      });
+      if (data.invoices?.length) {
+        const sentById = new Map(data.invoices.map((inv) => [inv._id, inv]));
+        onInvoicesChanged(invoices.map((item) => sentById.get(item._id) || item));
+      }
+      if (data.sentCount > 0) {
+        const scopeLabel = targetPeriod ? ` for ${targetPeriod}` : "";
+        setSuccess(
+          `Issued ${data.sentCount} draft invoice${data.sentCount === 1 ? "" : "s"}${scopeLabel} totaling ${formatMoney(data.totalPaise)}.`
+        );
+      } else {
+        setSuccess("No draft invoices were available to issue.");
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -1724,6 +1767,40 @@ export default function BillingPanel({
             </button>
           </div>
         </div>
+
+        {canManage && draftInvoices.length > 0 && (
+          <div className="rounded-xl border border-champagne-300 bg-champagne-50/70 p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div className="text-xs">
+              <p className="font-semibold text-ink-950">Draft Issuance Queue</p>
+              <p className="text-[11px] text-ink-700">
+                {draftInvoices.length} draft invoice{draftInvoices.length === 1 ? "" : "s"} totaling{" "}
+                <span className="font-mono font-bold text-ink-950">{formatMoney(draftInvoicesTotalPaise)}</span> ready to send
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {periodDraftInvoices.length > 0 && periodDraftInvoices.length < draftInvoices.length && (
+                <button
+                  type="button"
+                  onClick={() => sendBatchInvoices(period)}
+                  disabled={busy}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-champagne-400 bg-white hover:bg-champagne-100/70 px-3.5 py-2 text-xs font-bold text-ink-900 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Send size={13} aria-hidden="true" />
+                  <span>{busy ? "Sending…" : `Send ${period} (${periodDraftInvoices.length})`}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => sendBatchInvoices("")}
+                disabled={busy}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest-900 hover:bg-forest-850 px-3.5 py-2 text-xs font-bold text-ivory-100 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Send size={13} aria-hidden="true" />
+                <span>{busy ? "Sending…" : `Send All Drafts (${draftInvoices.length})`}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Invoices List */}
         {filteredInvoices.length > 0 ? (

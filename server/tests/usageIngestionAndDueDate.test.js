@@ -16,6 +16,7 @@ import {
   generateBatchDraftInvoices,
   isInvoiceOverdue,
   parseDueDate,
+  sendBatchDraftInvoices,
   updateInvoiceDueDate,
   verifyAmountCommitment,
 } from "../src/routes/invoices.js";
@@ -61,17 +62,21 @@ function createInMemoryBillingModels() {
       async findOne({ _id, tenantId }) {
         return invoices.find((i) => String(i._id) === String(_id) && String(i.tenantId) === String(tenantId)) || null;
       },
-      find({ tenantId, period, customerId }) {
+      find({ tenantId, period, customerId, status }) {
         const idSet = customerId?.$in ? new Set(customerId.$in.map(String)) : null;
         const rows = invoices.filter(
           (i) =>
             String(i.tenantId) === String(tenantId) &&
             (!period || i.period === period) &&
+            (!status || i.status === status) &&
             (!idSet || idSet.has(String(i.customerId)))
         );
         return {
           select() {
             return Promise.resolve(rows);
+          },
+          sort() {
+            return Promise.resolve([...rows].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)));
           },
         };
       },
@@ -956,6 +961,132 @@ test("generateBatchDraftInvoices validates period, dueDate, and malformed ZK met
           },
         ],
       }),
+    (err) => err.statusCode === 400
+  );
+});
+
+test("sendBatchDraftInvoices issues tenant draft invoices with period scoping, dueDate preservation, and isolation", async () => {
+  const ctx = createInMemoryBillingModels();
+  const customerB = new mongoose.Types.ObjectId();
+  const otherTenant = new mongoose.Types.ObjectId();
+  const existingDue = new Date("2027-01-20T23:59:59.999Z");
+  const now = new Date("2026-12-10T10:00:00.000Z");
+
+  ctx.invoices.push(
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: ctx.tenantId,
+      customerId: ctx.customerId,
+      customerNameSnapshot: "Northstar Coffee Roasters — Demo",
+      period: "2026-12",
+      totalPaise: 25_000,
+      status: "draft",
+      dueDate: existingDue,
+      sentAt: null,
+      createdAt: new Date("2026-12-01T00:00:00Z"),
+    },
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: ctx.tenantId,
+      customerId: customerB,
+      customerNameSnapshot: "Encrypted Customer",
+      period: "2026-12",
+      totalPaise: 15_000,
+      status: "draft",
+      dueDate: null,
+      sentAt: null,
+      createdAt: new Date("2026-12-02T00:00:00Z"),
+    },
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: ctx.tenantId,
+      customerId: customerB,
+      customerNameSnapshot: "Encrypted Customer",
+      period: "2026-11",
+      totalPaise: 10_000,
+      status: "draft",
+      dueDate: null,
+      sentAt: null,
+      createdAt: new Date("2026-11-28T00:00:00Z"),
+    },
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: ctx.tenantId,
+      customerId: ctx.customerId,
+      customerNameSnapshot: "Northstar Coffee Roasters — Demo",
+      period: "2026-10",
+      totalPaise: 9_000,
+      status: "paid",
+      dueDate: null,
+      sentAt: new Date("2026-11-01T00:00:00Z"),
+      createdAt: new Date("2026-10-30T00:00:00Z"),
+    },
+    {
+      _id: new mongoose.Types.ObjectId(),
+      tenantId: otherTenant,
+      customerId: new mongoose.Types.ObjectId(),
+      customerNameSnapshot: "Other Tenant Customer",
+      period: "2026-12",
+      totalPaise: 99_000,
+      status: "draft",
+      dueDate: null,
+      sentAt: null,
+      createdAt: new Date("2026-12-03T00:00:00Z"),
+    }
+  );
+
+  const periodResult = await sendBatchDraftInvoices({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    period: "2026-12",
+    now,
+  });
+
+  assert.equal(periodResult.period, "2026-12");
+  assert.equal(periodResult.sentCount, 2);
+  assert.equal(periodResult.skippedCount, 0);
+  assert.equal(periodResult.totalPaise, 40_000);
+  assert.equal(ctx.invoices[0].status, "sent");
+  assert.equal(ctx.invoices[0].sentAt.toISOString(), now.toISOString());
+  assert.equal(ctx.invoices[0].dueDate.toISOString(), existingDue.toISOString());
+  assert.equal(ctx.invoices[1].status, "sent");
+  assert.equal(ctx.invoices[1].dueDate.toISOString(), defaultDueDate(now).toISOString());
+  assert.equal(ctx.invoices[2].status, "draft");
+  assert.equal(ctx.invoices[3].status, "paid");
+  assert.equal(ctx.invoices[4].status, "draft");
+
+  const allRemainingResult = await sendBatchDraftInvoices({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    dueDateInput: "2027-02-01",
+    now,
+  });
+  assert.equal(allRemainingResult.period, "all");
+  assert.equal(allRemainingResult.sentCount, 1);
+  assert.equal(allRemainingResult.totalPaise, 10_000);
+  assert.equal(ctx.invoices[2].status, "sent");
+  assert.equal(ctx.invoices[2].dueDate.toISOString(), "2027-02-01T23:59:59.999Z");
+  assert.equal(ctx.invoices[4].status, "draft");
+
+  const emptyResult = await sendBatchDraftInvoices({
+    models: ctx.models,
+    tenantId: ctx.tenantId,
+    now,
+  });
+  assert.equal(emptyResult.sentCount, 0);
+  assert.equal(emptyResult.totalPaise, 0);
+});
+
+test("sendBatchDraftInvoices rejects invalid period or due date inputs", async () => {
+  const ctx = createInMemoryBillingModels();
+
+  await assert.rejects(
+    () => sendBatchDraftInvoices({ models: ctx.models, tenantId: ctx.tenantId, period: "2026-99" }),
+    (err) => err.statusCode === 400
+  );
+
+  await assert.rejects(
+    () => sendBatchDraftInvoices({ models: ctx.models, tenantId: ctx.tenantId, dueDateInput: "2026-02-31" }),
     (err) => err.statusCode === 400
   );
 });

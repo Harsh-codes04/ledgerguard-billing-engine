@@ -334,6 +334,78 @@ export async function generateBatchDraftInvoices({
   };
 }
 
+/**
+ * Issue all draft invoices for a tenant (optionally scoped to a billing period) as sent.
+ */
+export async function sendBatchDraftInvoices({
+  models,
+  tenantId,
+  period,
+  dueDateInput,
+  now = new Date(),
+}) {
+  const { Invoice } = models;
+  const cleanPeriod = period === undefined || period === null ? "" : String(period).trim();
+  if (cleanPeriod && !validPeriod(cleanPeriod)) {
+    const error = new Error("Choose a billing month in YYYY-MM format.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const parsedDueDate = parseDueDate(dueDateInput);
+  if (parsedDueDate === "invalid") {
+    const error = new Error("Enter a valid due date.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const filter = { tenantId, status: "draft" };
+  if (cleanPeriod) filter.period = cleanPeriod;
+
+  const drafts = await Invoice.find(filter).sort({ createdAt: 1 });
+  if (!drafts.length) {
+    return {
+      period: cleanPeriod || "all",
+      sentCount: 0,
+      skippedCount: 0,
+      totalPaise: 0,
+      invoices: [],
+    };
+  }
+
+  const sentInvoices = [];
+  let skippedCount = 0;
+
+  for (const draft of drafts) {
+    const effectiveDueDate = parsedDueDate || draft.dueDate || defaultDueDate(now);
+    const updated = await Invoice.findOneAndUpdate(
+      { _id: draft._id, tenantId, status: "draft" },
+      {
+        $set: {
+          status: "sent",
+          sentAt: now,
+          dueDate: effectiveDueDate,
+        },
+      },
+      { new: true, runValidators: true }
+    );
+    if (updated) {
+      sentInvoices.push(updated);
+    } else {
+      skippedCount += 1;
+    }
+  }
+
+  const totalPaise = sentInvoices.reduce((sum, inv) => sum + (Number(inv.totalPaise) || 0), 0);
+  return {
+    period: cleanPeriod || "all",
+    sentCount: sentInvoices.length,
+    skippedCount,
+    totalPaise,
+    invoices: sentInvoices,
+  };
+}
+
 router.post("/", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
   const { Customer, UsageRecord, Invoice, AuditEvent } = req.models;
   const { customerId, period } = req.body;
@@ -430,6 +502,44 @@ router.post("/generate-batch", authorizeRoles("OrgAdmin", "BillingManager"), asy
     }
 
     return res.status(result.createdCount > 0 ? 201 : 200).json(result);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    throw error;
+  }
+});
+
+router.post("/send-batch", authorizeRoles("OrgAdmin", "BillingManager"), async (req, res) => {
+  const { AuditEvent } = req.models;
+  const tenantId = req.user.tenantId;
+
+  try {
+    const result = await sendBatchDraftInvoices({
+      models: req.models,
+      tenantId,
+      period: req.body?.period,
+      dueDateInput: req.body?.dueDate,
+    });
+
+    if (result.sentCount > 0) {
+      await recordAuditEvent({
+        AuditEvent,
+        req,
+        action: "INVOICES_BATCH_SENT",
+        resource: "invoices",
+        payload: {
+          period: result.period,
+          sentCount: result.sentCount,
+          skippedCount: result.skippedCount,
+          totalPaise: result.totalPaise,
+          invoiceIds: result.invoices.map((inv) => inv._id),
+        },
+      });
+      publishWorkspaceUpdate(tenantId, { resource: "invoices", action: "batch-sent" });
+    }
+
+    return res.status(200).json(result);
   } catch (error) {
     if (error.statusCode) {
       return res.status(error.statusCode).json({ message: error.message });
