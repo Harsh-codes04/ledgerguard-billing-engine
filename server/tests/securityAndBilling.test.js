@@ -13,7 +13,13 @@ import {
   validateAnalyticsPeriod,
 } from "../src/routes/analytics.js";
 import { buildAuditFilter, parseAuditLimit } from "../src/routes/audit.js";
-import { buildCustomerFilter, buildCustomerPayload, normalizeEncryptedEnvelope } from "../src/routes/customers.js";
+import {
+  buildCustomerFilter,
+  buildCustomerPayload,
+  buildCustomerBillingSummary,
+  getCustomerBillingSummary,
+  normalizeEncryptedEnvelope,
+} from "../src/routes/customers.js";
 import { executePaymentRollbackDemo } from "../src/routes/invoices.js";
 import { joinLedgerEntriesWithInvoices } from "../src/routes/ledger.js";
 import { togglePlanActive, updatePlanDetails, validatePlanInput } from "../src/routes/plans.js";
@@ -1167,4 +1173,182 @@ test("runRecurringSubscriptionCycle rejects invalid periods and respects startPe
   assert.equal(summary.totalEvaluated, 0);
   assert.equal(summary.billedCount, 0);
   assert.equal(summary.skippedCount, 0);
+});
+
+test("buildCustomerBillingSummary aggregates invoices, overdue balance, subscriptions, usage, and ZK envelopes", () => {
+  const now = new Date("2026-12-15T00:00:00Z");
+  const customerId = new mongoose.Types.ObjectId();
+  const planId = new mongoose.Types.ObjectId();
+
+  const summary = buildCustomerBillingSummary({
+    customer: {
+      _id: customerId,
+      name: "Encrypted Customer",
+      email: "should-be-masked@example.com",
+      encryptedEnvelope: {
+        version: 1,
+        ciphertextBase64: "cipher==",
+        ivBase64: "iv==",
+        blindIndex: "a".repeat(64),
+      },
+      createdAt: new Date("2026-09-01T00:00:00Z"),
+    },
+    subscriptions: [
+      {
+        _id: new mongoose.Types.ObjectId(),
+        planId,
+        planNameSnapshot: "API Requests",
+        unitLabelSnapshot: "1k calls",
+        unitPricePaiseSnapshot: 10000,
+        includedQuantity: 5,
+        status: "active",
+        startPeriod: "2026-10",
+        lastBilledPeriod: "2026-12",
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        planId,
+        planNameSnapshot: "Storage",
+        unitLabelSnapshot: "GB",
+        unitPricePaiseSnapshot: 2000,
+        includedQuantity: 10,
+        status: "paused",
+        startPeriod: "2026-10",
+      },
+    ],
+    usageRecords: [
+      { period: "2026-12", quantity: 12, unitPricePaiseSnapshot: 10000 },
+      { period: "2026-12", quantity: 4, unitPricePaiseSnapshot: 2000 },
+      { period: "2026-11", quantity: 10, unitPricePaiseSnapshot: 10000 },
+    ],
+    invoices: [
+      {
+        _id: new mongoose.Types.ObjectId(),
+        period: "2026-10",
+        status: "paid",
+        totalPaise: 50000,
+        lineItems: [{ description: "API Requests" }],
+        createdAt: new Date("2026-10-31T00:00:00Z"),
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        period: "2026-11",
+        status: "sent",
+        dueDate: new Date("2026-12-10T23:59:59.999Z"),
+        totalPaise: 100000,
+        lineItems: [{ description: "API Requests" }],
+        createdAt: new Date("2026-11-30T00:00:00Z"),
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        period: "2026-12",
+        status: "draft",
+        dueDate: new Date("2026-12-30T23:59:59.999Z"),
+        totalPaise: 128000,
+        lineItems: [{ description: "API Requests" }, { description: "Storage" }],
+        encryptedEnvelope: { version: 1, ciphertextBase64: "invcipher==", ivBase64: "inviv==", blindIndex: "" },
+        amountCommitment: "F".repeat(64),
+        createdAt: new Date("2026-12-12T00:00:00Z"),
+      },
+    ],
+    now,
+  });
+
+  assert.equal(summary.customer.encrypted, true);
+  assert.equal(summary.customer.email, "");
+  assert.equal(summary.customer.encryptedEnvelope.blindIndex, "a".repeat(64));
+
+  assert.equal(summary.metrics.invoiceCount, 3);
+  assert.equal(summary.metrics.paidCount, 1);
+  assert.equal(summary.metrics.paidPaise, 50000);
+  assert.equal(summary.metrics.sentCount, 1);
+  assert.equal(summary.metrics.sentPaise, 100000);
+  assert.equal(summary.metrics.draftCount, 1);
+  assert.equal(summary.metrics.draftPaise, 128000);
+  assert.equal(summary.metrics.openCount, 2);
+  assert.equal(summary.metrics.openBalancePaise, 228000);
+  assert.equal(summary.metrics.overdueCount, 1);
+  assert.equal(summary.metrics.overduePaise, 100000);
+  assert.equal(summary.metrics.totalBilledPaise, 278000);
+
+  assert.equal(summary.metrics.activeSubscriptionsCount, 1);
+  assert.equal(summary.metrics.pausedSubscriptionsCount, 1);
+  assert.equal(summary.metrics.monthlyRecurringCommitmentPaise, 50000);
+  assert.equal(summary.metrics.totalUsageUnits, 26);
+  assert.equal(summary.metrics.totalUsagePaise, 228000);
+  assert.equal(summary.metrics.usagePeriodsCount, 2);
+
+  assert.equal(summary.usageByPeriod[0].period, "2026-12");
+  assert.equal(summary.usageByPeriod[0].units, 16);
+  assert.equal(summary.usageByPeriod[0].billedPaise, 128000);
+  assert.equal(summary.recentInvoices[0].period, "2026-12");
+  assert.equal(summary.recentInvoices[0].amountCommitment, "f".repeat(64));
+  assert.equal(summary.recentInvoices[1].isOverdue, true);
+});
+
+test("getCustomerBillingSummary enforces tenant isolation and validates customerId", async () => {
+  const tenantA = new mongoose.Types.ObjectId();
+  const tenantB = new mongoose.Types.ObjectId();
+  const customerA = new mongoose.Types.ObjectId();
+
+  const customers = [
+    { _id: customerA, tenantId: tenantA, name: "Northstar Coffee", email: "ap@northstar.test" },
+  ];
+  const capturedFilters = [];
+
+  const models = {
+    Customer: {
+      findOne(filter) {
+        capturedFilters.push({ model: "Customer", filter });
+        const row = customers.find(
+          (c) => String(c._id) === String(filter._id) && String(c.tenantId) === String(filter.tenantId)
+        ) || null;
+        return {
+          async select() {
+            return row;
+          },
+        };
+      },
+    },
+    Subscription: {
+      find(filter) {
+        capturedFilters.push({ model: "Subscription", filter });
+        return { sort: async () => [] };
+      },
+    },
+    UsageRecord: {
+      find(filter) {
+        capturedFilters.push({ model: "UsageRecord", filter });
+        return { sort: async () => [] };
+      },
+    },
+    Invoice: {
+      find(filter) {
+        capturedFilters.push({ model: "Invoice", filter });
+        return { sort: async () => [] };
+      },
+    },
+  };
+
+  await assert.rejects(
+    () => getCustomerBillingSummary({ models, tenantId: String(tenantA), customerId: "not-an-id" }),
+    (err) => err.statusCode === 404
+  );
+
+  await assert.rejects(
+    () => getCustomerBillingSummary({ models, tenantId: String(tenantB), customerId: String(customerA) }),
+    (err) => err.statusCode === 404
+  );
+
+  const okSummary = await getCustomerBillingSummary({
+    models,
+    tenantId: String(tenantA),
+    customerId: String(customerA),
+  });
+  assert.equal(okSummary.customer.name, "Northstar Coffee");
+  assert.equal(okSummary.customer.email, "ap@northstar.test");
+  assert.equal(okSummary.metrics.invoiceCount, 0);
+  assert.ok(
+    capturedFilters.some((entry) => entry.model === "Invoice" && String(entry.filter.tenantId) === String(tenantA))
+  );
 });

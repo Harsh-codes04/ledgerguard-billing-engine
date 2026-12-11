@@ -8,6 +8,7 @@ import {
   Mail,
   Pencil,
   Plus,
+  ReceiptText,
   Search,
   ShieldCheck,
   Trash2,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
+import CustomerBillingModal from "../components/CustomerBillingModal.jsx";
 import ReadOnlyRoleNotice, { canManageBilling } from "../components/ReadOnlyRoleNotice.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useVault } from "../context/VaultContext.jsx";
@@ -35,6 +37,7 @@ export default function CustomersPage() {
   const [saving, setSaving] = useState(false);
   const [customerToDelete, setCustomerToDelete] = useState(null);
   const [customerToEdit, setCustomerToEdit] = useState(null);
+  const [summaryCustomer, setSummaryCustomer] = useState(null);
   const [editFields, setEditFields] = useState({ name: "", email: "" });
   const [deletingId, setDeletingId] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -581,35 +584,46 @@ export default function CustomersPage() {
                       </div>
                     </div>
 
-                    {canManage && (
                     <div className="flex items-center gap-2">
                       <button
-                        className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-jade-50 hover:text-jade-700 disabled:cursor-not-allowed disabled:opacity-40"
                         type="button"
-                        disabled={customer.hasEnvelope && !customer.isDecrypted}
-                        onClick={() => openEditModal(customer)}
-                        aria-label={`Edit customer ${customer.displayName}`}
-                        title={
-                          customer.hasEnvelope && !customer.isDecrypted
-                            ? "Unlock Vault to edit encrypted customer"
-                            : isUnlocked && !customer.hasEnvelope
-                            ? "Edit & encrypt with Vault"
-                            : "Edit customer"
-                        }
+                        onClick={() => setSummaryCustomer(customer)}
+                        aria-label={`View billing summary for ${customer.displayName}`}
+                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-ivory-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink-700 transition hover:bg-ivory-100"
                       >
-                        <Pencil size={14} />
+                        <ReceiptText size={13} aria-hidden="true" />
+                        <span>Summary</span>
                       </button>
-                      <button
-                        className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-rose-50 hover:text-rose-600 focus-visible:ring-2 focus-visible:ring-rose-500/20"
-                        type="button"
-                        onClick={() => setCustomerToDelete(customer)}
-                        aria-label={`Remove customer ${customer.displayName}`}
-                        title="Remove customer"
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      {canManage && (
+                        <>
+                          <button
+                            className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-jade-50 hover:text-jade-700 disabled:cursor-not-allowed disabled:opacity-40"
+                            type="button"
+                            disabled={customer.hasEnvelope && !customer.isDecrypted}
+                            onClick={() => openEditModal(customer)}
+                            aria-label={`Edit customer ${customer.displayName}`}
+                            title={
+                              customer.hasEnvelope && !customer.isDecrypted
+                                ? "Unlock Vault to edit encrypted customer"
+                                : isUnlocked && !customer.hasEnvelope
+                                ? "Edit & encrypt with Vault"
+                                : "Edit customer"
+                            }
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            className="grid h-8 w-8 place-items-center rounded-lg text-ink-400 transition hover:bg-rose-50 hover:text-rose-600 focus-visible:ring-2 focus-visible:ring-rose-500/20"
+                            type="button"
+                            onClick={() => setCustomerToDelete(customer)}
+                            aria-label={`Remove customer ${customer.displayName}`}
+                            title="Remove customer"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </>
+                      )}
                     </div>
-                    )}
                   </article>
                 );
               })}
@@ -746,6 +760,13 @@ export default function CustomersPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {summaryCustomer && (
+        <CustomerBillingModal
+          customer={summaryCustomer}
+          onClose={() => setSummaryCustomer(null)}
+        />
       )}
     </div>
   );

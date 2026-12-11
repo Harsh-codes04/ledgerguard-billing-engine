@@ -83,8 +83,24 @@
   background: #cfc5b0;
 }
 
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(11, 27, 21, 0.72);
+  backdrop-filter: blur(4px);
+}
+
 @media print {
   body {
     background: #ffffff !important;
+  }
+
+  dialog::backdrop {
+    background: transparent !important;
+    backdrop-filter: none !important;
   }
 }
